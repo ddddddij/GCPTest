@@ -1,0 +1,16 @@
+[run]
+branch = true
+source = D:\代码\GCPTest-main\uploads
+data_file = D:\代码\GCPTest-main\uploads\.coverage
+
+
+[report]
+exclude_lines =
+    pragma: no cover
+    def __repr__
+    if __name__ == .__main__.:
+    raise NotImplementedError
+    pass
+# 新增分支覆盖相关配置
+show_missing = true
+skip_covered = false
