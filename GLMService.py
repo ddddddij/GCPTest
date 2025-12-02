@@ -3,7 +3,6 @@ import json
 import os
 from typing import List, Dict
 
-
 class GLMService:
     def __init__(self):
         self.api_url = os.getenv('CODEGEEX_API_URL')

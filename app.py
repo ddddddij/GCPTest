@@ -28,6 +28,7 @@ app.secret_key = secrets.token_bytes(32)
 glm_service = GLMService()
 
 # 配置上传文件夹
+<<<<<<< HEAD
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.config['ALLOWED_EXTENSIONS'] = {'py'}
@@ -35,6 +36,14 @@ app.config['ALLOWED_EXTENSIONS'] = {'py'}
 # 确保 uploads 文件夹存在
 if not os.path.exists(UPLOAD_FOLDER):
     os.makedirs(UPLOAD_FOLDER)
+=======
+app.config['UPLOAD_FOLDER'] = '/app/uploads'
+app.config['ALLOWED_EXTENSIONS'] = {'py'}
+
+# 确保 uploads 文件夹存在
+if not os.path.exists(app.config['UPLOAD_FOLDER']):
+    os.makedirs(app.config['UPLOAD_FOLDER'])
+>>>>>>> fa0881d36895ed9bdc3e428b4222fe079a1d5f75
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
@@ -136,9 +145,14 @@ def download_test_cases(filename):
 
 def generate_test_cases(test_requirements, file_path, module_name):
     try:
+<<<<<<< HEAD
         with open(file_path, 'r', encoding='utf-8') as f:
             code_content = f.read()
 
+=======
+        with open(file_path, 'r') as f:
+            code_content = f.read()
+>>>>>>> fa0881d36895ed9bdc3e428b4222fe079a1d5f75
             
         test_cases = glm_service.generate_test_cases(code_content, test_requirements, module_name)
         
@@ -198,7 +212,11 @@ skip_covered = false
         )
 
         config_path = os.path.join(app.config['UPLOAD_FOLDER'], '.coveragerc')
+<<<<<<< HEAD
         with open(config_path, 'w',encoding='utf-8') as f:
+=======
+        with open(config_path, 'w') as f:
+>>>>>>> fa0881d36895ed9bdc3e428b4222fe079a1d5f75
             f.write(coverage_config)
 
         # 清理之前的覆盖率数据
@@ -221,12 +239,20 @@ skip_covered = false
 
         # 收集行覆盖率报告，修改解析方式
         line_report = subprocess.run(
+<<<<<<< HEAD
         ['coverage', 'report'],
         cwd=app.config['UPLOAD_FOLDER'],
         capture_output=True,
         text=True
 )
 
+=======
+            ['coverage', 'report', '--include', f'*{module_name}.py'],
+            cwd=app.config['UPLOAD_FOLDER'],
+            capture_output=True,
+            text=True
+        )
+>>>>>>> fa0881d36895ed9bdc3e428b4222fe079a1d5f75
         coverage_reports['line'] = line_report.stdout if line_report.stdout else "No line coverage report generated"
 
         # 解析行覆盖率
@@ -285,14 +311,22 @@ skip_covered = false
                 cov.load()
                 
                 # 获取源代码分析结果
+<<<<<<< HEAD
                 with open(source_file, 'r',encoding="utf-8") as f:
+=======
+                with open(source_file, 'r') as f:
+>>>>>>> fa0881d36895ed9bdc3e428b4222fe079a1d5f75
                     source_code = f.read()
                     tree = ast.parse(source_code)
                 
                 # 获取文件的覆盖数据
                 file_data = cov.get_data()
+<<<<<<< HEAD
                 covered_lines = file_data.lines(source_file) or set()
 
+=======
+                covered_lines = file_data.lines(source_file)
+>>>>>>> fa0881d36895ed9bdc3e428b4222fe079a1d5f75
                 
                 functions = {}
                 class FunctionVisitor(ast.NodeVisitor):
