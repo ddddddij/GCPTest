@@ -1,5 +1,5 @@
 # 运行时作为父镜像
-FROM python:3.8-slim
+FROM python:3.10-slim
 
 # 设置工作目录
 WORKDIR /app
