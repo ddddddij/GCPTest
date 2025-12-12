@@ -1,14 +1,18 @@
 # app.py
-from flask import Flask, request, render_template, jsonify, send_file, url_for, session
+from flask import Flask, request, render_template, jsonify, send_file, url_for, session, Response
 import os
 from werkzeug.utils import secure_filename
 import subprocess
 import traceback
-from GLMService import GLMService 
+from GLMService import GLMService
+from workflow.orchestrator import AgenticTestGenerator
 import uuid
 import secrets
 import ast
 import logging
+import json
+import queue
+import threading
 
 # 设置日志记录
 logging.basicConfig(level=logging.INFO,  # 设置日志级别为 INFO
@@ -28,6 +32,9 @@ glm_service = GLMService()
 # 配置上传文件夹
 app.config['UPLOAD_FOLDER'] = '/app/uploads'
 app.config['ALLOWED_EXTENSIONS'] = {'py'}
+
+# 创建全局的 AgenticTestGenerator 实例
+agentic_generator = AgenticTestGenerator(glm_service, app.config['UPLOAD_FOLDER'])
 
 # 确保 uploads 文件夹存在
 if not os.path.exists(app.config['UPLOAD_FOLDER']):
@@ -81,9 +88,12 @@ def index():
     if request.method == 'POST':
         try:
             test_requirements = request.form.get('test_requirements')
+            # 获取目标覆盖率参数（可选，默认90%）
+            target_coverage = float(request.form.get('target_coverage', 90.0))
+
             if 'code_file' not in request.files:
                 return jsonify({'error': 'No file uploaded'}), 400
-                
+
             code_file = request.files['code_file']
             if not code_file or not allowed_file(code_file.filename):
                 return jsonify({'error': 'Invalid file type'}), 400
@@ -91,11 +101,22 @@ def index():
             filename = secure_filename(code_file.filename)
             file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
             code_file.save(file_path)
-            
+
             module_name = os.path.splitext(filename)[0]
 
-            # 生成测试用例文件
-            test_cases = generate_test_cases(test_requirements, file_path, module_name)
+            # 根据配置选择使用Agentic模式或原有模式
+            if USE_AGENTIC:
+                app.logger.info("使用Agentic模式生成测试用例")
+                test_cases = generate_test_cases_agentic(
+                    test_requirements,
+                    file_path,
+                    module_name,
+                    target_coverage=target_coverage
+                )
+            else:
+                app.logger.info("使用传统模式生成测试用例")
+                test_cases = generate_test_cases(test_requirements, file_path, module_name)
+
             test_case_file_path = create_test_case_file(test_cases, file_path)
 
             # 运行测试并获取结果
@@ -131,16 +152,221 @@ def download_test_cases(filename):
     except Exception as e:
         return jsonify({'error': 'Error downloading file', 'message': str(e)}), 500
 
+
+# SSE流式生成端点
+@app.route('/generate-stream', methods=['POST'])
+def generate_stream():
+    """
+    流式生成测试用例，通过SSE实时返回迭代进度
+    """
+    try:
+        test_requirements = request.form.get('test_requirements', '')
+        target_coverage = float(request.form.get('target_coverage', 90.0))
+
+        if 'code_file' not in request.files:
+            return jsonify({'error': 'No file uploaded'}), 400
+
+        code_file = request.files['code_file']
+        if not code_file or not allowed_file(code_file.filename):
+            return jsonify({'error': 'Invalid file type'}), 400
+
+        filename = secure_filename(code_file.filename)
+        file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        code_file.save(file_path)
+
+        module_name = os.path.splitext(filename)[0]
+
+        # 读取源代码
+        with open(file_path, 'r') as f:
+            code_content = f.read()
+
+        # 保存上传目录路径供后续使用
+        upload_folder = app.config['UPLOAD_FOLDER']
+
+        def generate():
+            """SSE事件生成器"""
+            event_queue = queue.Queue()
+            result_holder = {'state': None, 'error': None}
+
+            def status_callback(status):
+                """状态回调函数"""
+                event_queue.put(status)
+
+            def run_generation():
+                """在后台线程运行生成任务"""
+                try:
+                    # 创建新的generator实例以支持回调
+                    generator = AgenticTestGenerator(glm_service, upload_folder)
+                    generator.set_status_callback(status_callback)
+
+                    state = generator.generate_tests(
+                        source_code=code_content,
+                        test_requirements=test_requirements,
+                        module_name=module_name,
+                        target_coverage=target_coverage,
+                        max_iterations=3
+                    )
+                    result_holder['state'] = state
+                except Exception as e:
+                    import traceback as tb
+                    app.logger.error(f"Generation error: {str(e)}\n{tb.format_exc()}")
+                    result_holder['error'] = str(e)
+                    event_queue.put({'event': 'error', 'message': str(e)})
+                finally:
+                    event_queue.put(None)  # 发送结束信号
+
+            # 启动后台线程
+            thread = threading.Thread(target=run_generation)
+            thread.start()
+
+            # 从队列中读取事件并发送
+            while True:
+                try:
+                    event = event_queue.get(timeout=180)  # 3分钟超时
+                    if event is None:
+                        break
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                except queue.Empty:
+                    yield f"data: {json.dumps({'event': 'timeout'})}\n\n"
+                    break
+
+            # 等待线程结束
+            thread.join(timeout=10)
+
+            # 如果有结果，发送最终结果
+            if result_holder['state']:
+                state = result_holder['state']
+
+                try:
+                    # orchestrator 已经生成了测试文件并执行了测试
+                    # 直接使用 state 中的数据，不需要重新生成
+                    app.logger.info(f"Using existing coverage report from state")
+
+                    # 测试文件路径可以根据 module_name 推导出来
+                    test_filename = f'test_{module_name}.py'
+                    test_case_file_path = os.path.join(upload_folder, test_filename)
+
+                    # 构建下载URL
+                    download_url = f'/download/{test_filename}'
+
+                    # 使用 state 中已有的覆盖率报告
+                    coverage_reports = state.coverage_report
+                    app.logger.info(f"Coverage report from state: {coverage_reports.get('summary', {})}")
+
+                    # 使用 state 中已有的 pytest 输出
+                    pytest_output = state.pytest_output or 'Tests completed successfully'
+
+                    final_result = {
+                        'event': 'final_result',
+                        'coverage_report': coverage_reports,
+                        'test_output': pytest_output,
+                        'download_url': download_url,
+                        'test_code': state.test_code
+                    }
+
+                    # 验证数据可以序列化
+                    try:
+                        json_data = json.dumps(final_result, ensure_ascii=False)
+                        app.logger.info(f"Final result JSON length: {len(json_data)}")
+                        yield f"data: {json_data}\n\n"
+                        app.logger.info("Final result sent successfully")
+                    except (TypeError, ValueError) as json_error:
+                        app.logger.error(f"JSON serialization error: {json_error}")
+                        # 发送简化版本
+                        simplified_result = {
+                            'event': 'final_result',
+                            'coverage_report': {
+                                'summary': coverage_reports.get('summary', {}),
+                                'line': str(coverage_reports.get('line', '')),
+                                'function': str(coverage_reports.get('function', ''))
+                            },
+                            'test_output': str(test_output)[:500],
+                            'download_url': download_url,
+                            'test_code': state.test_code
+                        }
+                        yield f"data: {json.dumps(simplified_result, ensure_ascii=False)}\n\n"
+
+                except Exception as e:
+                    import traceback as tb
+                    error_msg = f"Final result error: {str(e)}"
+                    app.logger.error(f"{error_msg}\n{tb.format_exc()}")
+                    yield f"data: {json.dumps({'event': 'error', 'message': error_msg})}\n\n"
+
+        return Response(
+            generate(),
+            mimetype='text/event-stream',
+            headers={
+                'Cache-Control': 'no-cache',
+                'Connection': 'keep-alive',
+                'X-Accel-Buffering': 'no'
+            }
+        )
+
+    except Exception as e:
+        app.logger.error(f"Stream generation error: {str(e)}\n{traceback.format_exc()}")
+        return jsonify({'error': str(e)}), 500
+
+
+# 配置：是否使用Agentic模式（可通过环境变量控制）
+USE_AGENTIC = os.getenv('USE_AGENTIC', 'true').lower() == 'true'
+
+def generate_test_cases_agentic(test_requirements, file_path, module_name, target_coverage=90.0):
+    """
+    使用Agentic工作流生成测试用例
+
+    Args:
+        test_requirements: 测试需求
+        file_path: 源代码文件路径
+        module_name: 模块名
+        target_coverage: 目标覆盖率（默认90%）
+
+    Returns:
+        测试用例列表（字符串列表）
+    """
+    try:
+        # 读取源代码
+        with open(file_path, 'r') as f:
+            code_content = f.read()
+
+        app.logger.info(f"开始Agentic测试生成: 模块={module_name}, 目标覆盖率={target_coverage}%")
+
+        # 执行Agentic工作流
+        state = agentic_generator.generate_tests(
+            source_code=code_content,
+            test_requirements=test_requirements,
+            module_name=module_name,
+            target_coverage=target_coverage,
+            max_iterations=3
+        )
+
+        # 检查是否有错误
+        if state.error_messages:
+            raise ValueError(f"生成失败: {'; '.join(state.error_messages)}")
+
+        # 记录执行摘要
+        summary = agentic_generator.get_summary(state)
+        app.logger.info(f"Agentic生成完成: 迭代{summary['iterations']}次, "
+                       f"覆盖率{summary['final_coverage']}%, "
+                       f"生成{summary['test_functions_count']}个测试")
+
+        # 返回生成的测试代码（分割成行）
+        return state.test_code.split('\n')
+
+    except Exception as e:
+        app.logger.error(f"Agentic测试生成失败: {str(e)}")
+        raise
+
 def generate_test_cases(test_requirements, file_path, module_name):
+    """原有的单次LLM调用测试生成（备用）"""
     try:
         with open(file_path, 'r') as f:
             code_content = f.read()
-            
+
         test_cases = glm_service.generate_test_cases(code_content, test_requirements, module_name)
-        
+
         if not test_cases:
             raise ValueError("No test cases were generated")
-            
+
         return test_cases
     except Exception as e:
         app.logger.error(f"Error generating test cases: {str(e)}")
@@ -171,12 +397,12 @@ def run_pytest_and_generate_coverage(test_case_file_path):
         if not os.path.exists(source_file):
             raise FileNotFoundError(f"Source file not found: {source_file}")
 
-        # 修正 coverage 配置格式
+        # 修正 coverage 配置格式 - 使用相对路径
         coverage_config = '''[run]
 branch = true
-source = {}
-data_file = {}
-
+source = .
+data_file = .coverage
+relative_files = true
 
 [report]
 exclude_lines =
@@ -185,85 +411,126 @@ exclude_lines =
     if __name__ == .__main__.:
     raise NotImplementedError
     pass
-# 新增分支覆盖相关配置
 show_missing = true
 skip_covered = false
-'''.format(
-            app.config['UPLOAD_FOLDER'],
-            os.path.join(app.config['UPLOAD_FOLDER'], '.coverage')
-        )
+'''
 
         config_path = os.path.join(app.config['UPLOAD_FOLDER'], '.coveragerc')
         with open(config_path, 'w') as f:
             f.write(coverage_config)
 
         # 清理之前的覆盖率数据
-        subprocess.run(['coverage', 'erase'], cwd=app.config['UPLOAD_FOLDER'])
+        coverage_data_file = os.path.join(app.config['UPLOAD_FOLDER'], '.coverage')
+        if os.path.exists(coverage_data_file):
+            os.remove(coverage_data_file)
+            app.logger.info("已清理旧的覆盖率数据")
 
-        # 运行测试并收集覆盖率数据
+        # 运行测试并收集覆盖率数据 - 只分析当前源文件
+        # 使用相对路径来确保coverage能正确跟踪
+        source_basename = os.path.basename(source_file)
+
         test_result = subprocess.run([
             'coverage', 'run',
             '--branch',  # 显式启用分支覆盖率
-            '--source', app.config['UPLOAD_FOLDER'],
+            '--source', '.',  # 跟踪当前目录下的所有文件
             '-m', 'pytest',
             test_case_file_path,
             '-v'
         ], cwd=app.config['UPLOAD_FOLDER'], capture_output=True, text=True)
 
-        # 运行完成后立即生成覆盖率报告
-        subprocess.run(['coverage', 'report'], cwd=app.config['UPLOAD_FOLDER'])
-        
+        # 记录pytest输出用于调试（显示更多内容）
+        app.logger.info(f"pytest stdout (first 1000 chars): {test_result.stdout[:1000] if test_result.stdout else 'None'}")
+        app.logger.info(f"pytest stderr (first 1000 chars): {test_result.stderr[:1000] if test_result.stderr else 'None'}")
+        app.logger.info(f"pytest return code: {test_result.returncode}")
+        app.logger.info(f"pytest stdout length: {len(test_result.stdout) if test_result.stdout else 0}")
+
+        # 运行完成后立即生成覆盖率报告 - 只显示源文件
+        subprocess.run(['coverage', 'report', '--include', source_basename], cwd=app.config['UPLOAD_FOLDER'])
+
         coverage_reports = {}
 
-        # 收集行覆盖率报告，修改解析方式
+        # 收集行覆盖率报告 - 只包含源文件（使用相对路径）
         line_report = subprocess.run(
-            ['coverage', 'report', '--include', f'*{module_name}.py'],
+            ['coverage', 'report', '--include', source_basename],
             cwd=app.config['UPLOAD_FOLDER'],
             capture_output=True,
             text=True
         )
         coverage_reports['line'] = line_report.stdout if line_report.stdout else "No line coverage report generated"
 
-        # 解析行覆盖率
+        # 解析行覆盖率和分支覆盖率 - 从同一个报告中提取
+        # 报告格式: Name  Stmts  Miss  Branch  BrPart  Cover  Missing
         line_coverage = 0
+        branch_coverage = 0
+        total_branches = 0
+        partial_branches = 0
+
         if line_report.stdout:
             try:
-                # 查找最后一行的覆盖率数字
                 lines = line_report.stdout.strip().split('\n')
-                if lines:
-                    last_line = lines[-1]
-                    coverage_str = last_line.split()[-1].rstrip('%')
-                    line_coverage = float(coverage_str)
-            except (IndexError, ValueError):
-                line_coverage = 0
+                app.logger.info(f"覆盖率报告内容:\n{line_report.stdout}")
 
-        # 收集分支覆盖率报告
-        branch_report = subprocess.run(
-            ['coverage', 'report', '--include', f'*{module_name}.py', '--show-missing', '--branch'],
-            cwd=app.config['UPLOAD_FOLDER'],
-            capture_output=True,
-            text=True
-        )
-        coverage_reports['branch'] = branch_report.stdout if branch_report.stdout else "No branch coverage report generated"
-
-        # 解析分支覆盖率
-         # 改进分支覆盖率解析
-        branch_coverage = 0
-        if branch_report.stdout:
-            try:
-                lines = branch_report.stdout.strip().split('\n')
+                # 查找包含源文件名的行
                 for line in lines:
-                    if module_name in line:
+                    if module_name + '.py' in line and 'test_' not in line:
                         parts = line.split()
-                        # 分支覆盖率通常在倒数第三列
-                        if len(parts) >= 4:
-                            branch_str = parts[-3].rstrip('%')  # 调整索引位置
-                            if branch_str.replace('.', '', 1).isdigit():  # 确保是有效的数字
-                                branch_coverage = float(branch_str)
-                                break
+                        app.logger.info(f"找到源文件行: {line}")
+                        app.logger.info(f"分割后的parts: {parts}, 长度: {len(parts)}")
+
+                        # 格式: filename.py  Stmts  Miss  Branch  BrPart  Cover  Missing
+                        # 索引:     0          1      2      3       4       5      6+
+                        if len(parts) >= 6:
+                            try:
+                                # 提取行覆盖率（Cover列，包含%）
+                                for i, part in enumerate(parts):
+                                    if '%' in part:
+                                        coverage_str = part.rstrip('%')
+                                        line_coverage = float(coverage_str)
+                                        app.logger.info(f"从报告中提取行覆盖率: {line_coverage}%")
+                                        break
+
+                                # 提取语句数据 - Stmts列是索引1，Miss列是索引2
+                                total_stmts = int(parts[1])
+                                missed_stmts = int(parts[2])
+
+                                # 提取分支数据 - Branch列是索引3，BrPart列是索引4
+                                total_branches = int(parts[3])
+                                partial_branches = int(parts[4])
+
+                                # 如果所有语句都未执行（行覆盖率为0%），分支覆盖率也应该是0%
+                                if total_stmts > 0 and missed_stmts == total_stmts:
+                                    branch_coverage = 0.0
+                                    app.logger.info(f"所有代码未执行，分支覆盖率设为0%")
+                                elif total_branches > 0:
+                                    # 正常计算分支覆盖率: (总分支 - 未完全覆盖的分支) / 总分支 * 100
+                                    covered_branches = total_branches - partial_branches
+                                    branch_coverage = (covered_branches / total_branches) * 100
+                                    app.logger.info(f"分支覆盖率计算: ({total_branches} - {partial_branches}) / {total_branches} = {branch_coverage:.1f}%")
+                                else:
+                                    branch_coverage = 100.0  # 没有分支则认为100%覆盖
+                                    app.logger.info("代码中没有分支，分支覆盖率设为100%")
+
+                            except (ValueError, IndexError) as e:
+                                app.logger.warning(f"解析覆盖率数据失败: {e}, parts={parts}")
+                        else:
+                            # 可能是没有分支的情况，格式: filename.py  Stmts  Miss  Cover  Missing
+                            app.logger.info(f"报告格式可能不包含分支信息，parts长度: {len(parts)}")
+                            for part in reversed(parts):
+                                if '%' in part:
+                                    coverage_str = part.rstrip('%')
+                                    line_coverage = float(coverage_str)
+                                    branch_coverage = 100.0  # 没有分支列，认为100%
+                                    app.logger.info(f"从报告中提取行覆盖率: {line_coverage}%, 无分支信息")
+                                    break
+                        break
+
             except (IndexError, ValueError) as e:
-                logging.error(f"Error parsing branch coverage: {e}")  # 错误记录
+                app.logger.warning(f"解析覆盖率失败: {e}")
+                line_coverage = 0
                 branch_coverage = 0
+
+        # 分支覆盖率报告使用相同的数据
+        coverage_reports['branch'] = line_report.stdout if line_report.stdout else "No branch coverage report generated"
 
         # 分析函数覆盖率
         try:
@@ -286,7 +553,31 @@ skip_covered = false
                 
                 # 获取文件的覆盖数据
                 file_data = cov.get_data()
-                covered_lines = file_data.lines(source_file)
+
+                # 尝试多种路径格式来匹配coverage数据
+                covered_lines = None
+                source_basename = os.path.basename(source_file)
+
+                # 尝试不同的路径格式
+                for possible_path in [source_file, source_basename, os.path.abspath(source_file)]:
+                    covered_lines = file_data.lines(possible_path)
+                    if covered_lines is not None:
+                        app.logger.info(f"Found coverage data for path: {possible_path}")
+                        break
+
+                # 如果还是None，列出所有可用的文件
+                if covered_lines is None:
+                    available_files = list(file_data.measured_files())
+                    app.logger.warning(f"Could not find coverage for {source_file}. Available files: {available_files}")
+                    # 尝试使用第一个可用文件（如果有的话）
+                    if available_files:
+                        covered_lines = file_data.lines(available_files[0])
+                        app.logger.info(f"Using coverage from: {available_files[0]}")
+
+                # 如果还是None，使用空集合
+                if covered_lines is None:
+                    app.logger.warning(f"No coverage data found, using empty set")
+                    covered_lines = set()
                 
                 functions = {}
                 class FunctionVisitor(ast.NodeVisitor):
@@ -357,7 +648,19 @@ skip_covered = false
                 'function_rate': "0%"
             }
 
-        return coverage_reports, test_result.stderr if test_result.stderr else "Tests completed successfully"
+        # 组合完整的pytest输出（stdout + stderr）
+        pytest_output = ""
+        if test_result.stdout:
+            pytest_output += test_result.stdout
+        if test_result.stderr:
+            if pytest_output:
+                pytest_output += "\n\n=== STDERR ===\n"
+            pytest_output += test_result.stderr
+
+        if not pytest_output:
+            pytest_output = "Tests completed successfully"
+
+        return coverage_reports, pytest_output
 
     except Exception as e:
         app.logger.error(f"Error running tests: {str(e)}\n{traceback.format_exc()}")

@@ -152,6 +152,169 @@
                 height: 50px;
             }
         }
+
+        /* Agent迭代可视化样式 */
+        .iteration-progress-container {
+            display: none;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border-radius: 20px;
+            padding: 30px;
+            margin: 20px 0;
+            color: white;
+        }
+
+        .iteration-progress-container.active {
+            display: block;
+        }
+
+        .progress-header {
+            text-align: center;
+            margin-bottom: 25px;
+        }
+
+        .progress-header h2 {
+            margin: 0 0 10px 0;
+            font-size: 24px;
+        }
+
+        .progress-header .target-info {
+            font-size: 14px;
+            opacity: 0.9;
+        }
+
+        .iterations-timeline {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .iteration-card {
+            background: rgba(255, 255, 255, 0.15);
+            border-radius: 15px;
+            padding: 20px;
+            backdrop-filter: blur(10px);
+        }
+
+        .iteration-card.active {
+            background: rgba(255, 255, 255, 0.25);
+            border: 2px solid rgba(255, 255, 255, 0.5);
+        }
+
+        .iteration-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .iteration-title {
+            font-size: 18px;
+            font-weight: bold;
+        }
+
+        .iteration-coverage {
+            background: rgba(255, 255, 255, 0.2);
+            padding: 5px 15px;
+            border-radius: 20px;
+            font-size: 14px;
+        }
+
+        .phases-container {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .phase-item {
+            flex: 1;
+            min-width: 120px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+            padding: 12px;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+
+        .phase-item.running {
+            background: rgba(255, 193, 7, 0.3);
+            animation: pulse 1.5s infinite;
+        }
+
+        .phase-item.completed {
+            background: rgba(76, 175, 80, 0.3);
+        }
+
+        .phase-item.error {
+            background: rgba(244, 67, 54, 0.3);
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.6; }
+        }
+
+        .phase-icon {
+            font-size: 24px;
+            margin-bottom: 8px;
+        }
+
+        .phase-name {
+            font-size: 12px;
+            opacity: 0.9;
+        }
+
+        .phase-status {
+            font-size: 10px;
+            margin-top: 5px;
+            opacity: 0.7;
+        }
+
+        .overall-progress {
+            margin-top: 25px;
+            text-align: center;
+        }
+
+        .progress-bar-container {
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+            height: 20px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+
+        .progress-bar {
+            height: 100%;
+            background: linear-gradient(90deg, #4CAF50, #8BC34A);
+            border-radius: 10px;
+            transition: width 0.5s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            font-weight: bold;
+        }
+
+        .status-message {
+            font-size: 14px;
+            opacity: 0.9;
+            margin-top: 10px;
+        }
+
+        .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top-color: white;
+            animation: spin 1s ease-in-out infinite;
+            margin-right: 10px;
+            vertical-align: middle;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
     </style>
 </head>
 
@@ -190,16 +353,17 @@
                 <!-- 覆盖率摘要 -->
                 {% if coverage_report.summary %}
                 <div class="coverage-summary">
-                    <!-- <h3>覆盖率摘要</h3> -->
                     <h3>Coverage Summary</h3>
                     <div class="summary-grid">
                         <div class="summary-item">
-                            <!-- <span class="label">行覆盖率:</span> -->
                             <span class="label">Line Coverage:</span>
                             <span class="value">{{ coverage_report.summary.line_rate }}</span>
                         </div>
                         <div class="summary-item">
-                            <!-- <span class="label">函数覆盖率:</span> -->
+                            <span class="label">Branch Coverage:</span>
+                            <span class="value">{{ coverage_report.summary.branch_rate }}</span>
+                        </div>
+                        <div class="summary-item">
                             <span class="label">Function Coverage:</span>
                             <span class="value">{{ coverage_report.summary.function_rate }}</span>
                         </div>
@@ -234,10 +398,49 @@
             </div>
             {% else %}
             <h1 id="typingText">Hand in your requirements and code, and we'll help you generate test cases.</h1>
-            <form method="post" enctype="multipart/form-data">
+
+            <!-- Agent迭代进度可视化区域 -->
+            <div class="iteration-progress-container" id="iterationProgress">
+                <div class="progress-header">
+                    <h2><span class="spinner"></span>Generating Test Cases...</h2>
+                    <div class="target-info">Target Coverage: <span id="targetCoverageDisplay">90%</span></div>
+                </div>
+
+                <div class="iterations-timeline" id="iterationsTimeline">
+                    <!-- 代码分析阶段 -->
+                    <div class="iteration-card" id="analysisCard">
+                        <div class="iteration-header">
+                            <span class="iteration-title">Code Analysis</span>
+                        </div>
+                        <div class="phases-container">
+                            <div class="phase-item" id="phase-code_analysis">
+                                <div class="phase-icon">🔍</div>
+                                <div class="phase-name">Analyzing Code</div>
+                                <div class="phase-status">Waiting...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="overall-progress">
+                    <div class="progress-bar-container">
+                        <div class="progress-bar" id="overallProgressBar" style="width: 0%">0%</div>
+                    </div>
+                    <div class="status-message" id="statusMessage">Initializing...</div>
+                </div>
+            </div>
+
+            <form method="post" enctype="multipart/form-data" id="generateForm">
                 <!-- <label for="test_requirements">请输入测试需求：</label> -->
                 <label for="test_requirements">Please enter your test requirements：</label>
                 <textarea id="test_requirements" name="test_requirements" rows="3"></textarea>
+
+                <!-- Target Coverage Input -->
+                <label for="target_coverage">Target Coverage (%)：</label>
+                <input type="number" id="target_coverage" name="target_coverage"
+                       min="50" max="100" value="90" step="5"
+                       style="padding: 10px; border: 2px solid #ccc; border-radius: 10px; font-size: 16px; width: 100%; box-sizing: border-box; margin-bottom: 15px;">
+
                 <div class="file-upload">
                     <!-- <label for="code_file">请上传代码文件：</label> -->
                     <label for="code_file">Please Upload Code File：</label>
@@ -687,6 +890,371 @@
                         console.error('复制失败:', err);
                     });
                 });
+            }
+
+            // ========== Agent迭代可视化功能 ==========
+            const generateForm = document.getElementById('generateForm');
+            const iterationProgress = document.getElementById('iterationProgress');
+            const iterationsTimeline = document.getElementById('iterationsTimeline');
+            const overallProgressBar = document.getElementById('overallProgressBar');
+            const statusMessage = document.getElementById('statusMessage');
+            const targetCoverageDisplay = document.getElementById('targetCoverageDisplay');
+
+            let currentIteration = 0;
+            let targetCoverage = 90;
+
+            if (generateForm) {
+                generateForm.addEventListener('submit', function(e) {
+                    e.preventDefault();
+
+                    const formData = new FormData(generateForm);
+                    const codeFile = document.getElementById('code_file');
+
+                    if (!codeFile.files.length) {
+                        alert('Please select a code file to upload.');
+                        return;
+                    }
+
+                    // 获取目标覆盖率
+                    targetCoverage = parseFloat(formData.get('target_coverage')) || 90;
+                    targetCoverageDisplay.textContent = targetCoverage + '%';
+
+                    // 显示进度区域，隐藏表单
+                    generateForm.style.display = 'none';
+                    document.getElementById('typingText').style.display = 'none';
+                    iterationProgress.classList.add('active');
+
+                    // 重置UI
+                    resetProgressUI();
+
+                    // 使用fetch发送请求并使用SSE接收响应
+                    startStreamGeneration(formData);
+                });
+            }
+
+            function resetProgressUI() {
+                currentIteration = 0;
+                overallProgressBar.style.width = '0%';
+                overallProgressBar.textContent = '0%';
+                statusMessage.textContent = 'Initializing...';
+
+                // 重置代码分析阶段
+                const analysisPhase = document.getElementById('phase-code_analysis');
+                if (analysisPhase) {
+                    analysisPhase.className = 'phase-item';
+                    analysisPhase.querySelector('.phase-status').textContent = 'Waiting...';
+                }
+
+                // 清除之前的迭代卡片（保留分析卡片）
+                const cards = iterationsTimeline.querySelectorAll('.iteration-card:not(#analysisCard)');
+                cards.forEach(card => card.remove());
+            }
+
+            function startStreamGeneration(formData) {
+                // 使用XMLHttpRequest发送POST请求并接收SSE流
+                const xhr = new XMLHttpRequest();
+                xhr.open('POST', '/generate-stream', true);
+
+                let lastIndex = 0;
+
+                function processResponseText() {
+                    const responseText = xhr.responseText.substring(lastIndex);
+                    lastIndex = xhr.responseText.length;
+
+                    // 解析SSE数据
+                    const lines = responseText.split('\n');
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            try {
+                                const data = JSON.parse(line.substring(6));
+                                console.log('Received SSE event:', data.event);
+                                handleSSEEvent(data);
+                            } catch (e) {
+                                console.error('Parse error:', e, 'Line:', line);
+                            }
+                        }
+                    }
+                }
+
+                xhr.onprogress = function() {
+                    processResponseText();
+                };
+
+                xhr.onerror = function() {
+                    statusMessage.textContent = 'Error: Connection failed';
+                    console.error('XHR error');
+                };
+
+                xhr.onload = function() {
+                    // 处理最后一批数据
+                    processResponseText();
+
+                    if (xhr.status !== 200) {
+                        statusMessage.textContent = 'Error: ' + xhr.statusText;
+                    }
+                    console.log('XHR completed with status:', xhr.status);
+                };
+
+                xhr.send(formData);
+            }
+
+            function handleSSEEvent(data) {
+                console.log('SSE Event received:', data.event, data);
+
+                switch (data.event) {
+                    case 'start':
+                        statusMessage.textContent = 'Starting test generation...';
+                        break;
+
+                    case 'phase':
+                        updatePhaseStatus(data);
+                        break;
+
+                    case 'iteration_start':
+                        currentIteration = data.iteration;
+                        addIterationCard(data.iteration);
+                        statusMessage.textContent = `Iteration ${data.iteration}: Starting...`;
+                        break;
+
+                    case 'iteration_end':
+                        updateIterationCoverage(data.iteration, data.current_coverage);
+                        updateProgressBar(data.current_coverage);
+                        if (data.target_reached) {
+                            statusMessage.textContent = `Target coverage reached! (${data.current_coverage.toFixed(1)}%)`;
+                        } else {
+                            statusMessage.textContent = `Iteration ${data.iteration} completed. Coverage: ${data.current_coverage.toFixed(1)}%`;
+                        }
+                        break;
+
+                    case 'complete':
+                        statusMessage.innerHTML = `<span style="color: #4CAF50;">✓</span> Generation complete! ${data.test_count} tests generated, final coverage: ${data.final_coverage.toFixed(1)}%`;
+                        break;
+
+                    case 'final_result':
+                        console.log('Displaying final result...', {
+                            has_coverage_report: !!data.coverage_report,
+                            has_test_code: !!data.test_code,
+                            download_url: data.download_url
+                        });
+                        displayFinalResult(data);
+                        break;
+
+                    case 'error':
+                        statusMessage.textContent = 'Error: ' + data.message;
+                        console.error('Error event:', data.message);
+                        break;
+
+                    case 'max_iterations_reached':
+                        statusMessage.textContent = `Max iterations reached. Final coverage: ${data.final_coverage.toFixed(1)}%`;
+                        break;
+
+                    default:
+                        console.warn('Unknown event type:', data.event);
+                }
+            }
+
+            function updatePhaseStatus(data) {
+                const phaseId = `phase-${data.phase}`;
+                let phaseElement = document.getElementById(phaseId);
+
+                // 如果是迭代中的阶段，需要找到对应迭代卡片中的阶段
+                if (data.iteration > 0) {
+                    const iterationCard = document.getElementById(`iteration-${data.iteration}`);
+                    if (iterationCard) {
+                        phaseElement = iterationCard.querySelector(`[data-phase="${data.phase}"]`);
+                    }
+                }
+
+                if (!phaseElement) return;
+
+                // 更新状态
+                phaseElement.className = 'phase-item ' + data.status;
+
+                const statusEl = phaseElement.querySelector('.phase-status');
+                if (data.status === 'running') {
+                    statusEl.textContent = 'Running...';
+                    statusMessage.textContent = `${data.phase_name}...`;
+                } else if (data.status === 'completed') {
+                    statusEl.textContent = 'Completed';
+                    if (data.data) {
+                        // 显示额外信息
+                        if (data.data.test_count) {
+                            statusEl.textContent = `${data.data.test_count} tests`;
+                        } else if (data.data.line_coverage !== undefined) {
+                            statusEl.textContent = `Line: ${data.data.line_coverage.toFixed(1)}%`;
+                        } else if (data.data.functions_count !== undefined) {
+                            statusEl.textContent = `${data.data.functions_count} functions`;
+                        }
+                    }
+                }
+            }
+
+            function addIterationCard(iteration) {
+                const card = document.createElement('div');
+                card.className = 'iteration-card active';
+                card.id = `iteration-${iteration}`;
+                card.innerHTML = `
+                    <div class="iteration-header">
+                        <span class="iteration-title">Iteration ${iteration}</span>
+                        <span class="iteration-coverage" id="coverage-${iteration}">Coverage: --</span>
+                    </div>
+                    <div class="phases-container">
+                        <div class="phase-item" data-phase="test_generation">
+                            <div class="phase-icon">📝</div>
+                            <div class="phase-name">Generate Tests</div>
+                            <div class="phase-status">Waiting...</div>
+                        </div>
+                        <div class="phase-item" data-phase="test_execution">
+                            <div class="phase-icon">▶️</div>
+                            <div class="phase-name">Execute Tests</div>
+                            <div class="phase-status">Waiting...</div>
+                        </div>
+                        <div class="phase-item" data-phase="coverage_analysis">
+                            <div class="phase-icon">📊</div>
+                            <div class="phase-name">Analyze Coverage</div>
+                            <div class="phase-status">Waiting...</div>
+                        </div>
+                    </div>
+                `;
+
+                // 移除之前迭代卡片的active状态
+                const prevCards = iterationsTimeline.querySelectorAll('.iteration-card.active');
+                prevCards.forEach(c => c.classList.remove('active'));
+
+                iterationsTimeline.appendChild(card);
+            }
+
+            function updateIterationCoverage(iteration, coverage) {
+                const coverageEl = document.getElementById(`coverage-${iteration}`);
+                if (coverageEl) {
+                    coverageEl.textContent = `Coverage: ${coverage.toFixed(1)}%`;
+                }
+            }
+
+            function updateProgressBar(coverage) {
+                const percentage = Math.min((coverage / targetCoverage) * 100, 100);
+                overallProgressBar.style.width = percentage + '%';
+                overallProgressBar.textContent = coverage.toFixed(1) + '%';
+            }
+
+            function displayFinalResult(data) {
+                console.log('displayFinalResult called with data:', data);
+
+                // 隐藏进度区域
+                iterationProgress.classList.remove('active');
+                console.log('Hidden iteration progress');
+
+                // 创建结果显示
+                const testContainer = document.querySelector('.test-container');
+                console.log('Test container found:', !!testContainer);
+
+                if (!testContainer) {
+                    console.error('Test container not found!');
+                    return;
+                }
+
+                testContainer.innerHTML = `
+                    <h1>Generated Results</h1>
+                    <div class="results-header">
+                        <h2>Coverage Report</h2>
+                        <a href="${data.download_url}" class="download-button">Download Test Code</a>
+                        <button id="goBackButton" class="go-back-btn">Return</button>
+                    </div>
+
+                    <div class="coverage-container">
+                        <div class="coverage-summary">
+                            <h3>Coverage Summary</h3>
+                            <div class="summary-grid">
+                                <div class="summary-item">
+                                    <span class="label">Line Coverage:</span>
+                                    <span class="value">${data.coverage_report.summary?.line_rate || 'N/A'}</span>
+                                </div>
+                                <div class="summary-item">
+                                    <span class="label">Branch Coverage:</span>
+                                    <span class="value">${data.coverage_report.summary?.branch_rate || 'N/A'}</span>
+                                </div>
+                                <div class="summary-item">
+                                    <span class="label">Function Coverage:</span>
+                                    <span class="value">${data.coverage_report.summary?.function_rate || 'N/A'}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="coverage-tabs">
+                            <button class="coverage-tab active" data-target="line-coverage">Line Coverage</button>
+                            <button class="coverage-tab" data-target="function-coverage">Function Coverage</button>
+                            <button class="coverage-tab" data-target="pytest-output">Test Results</button>
+                        </div>
+                        <div class="coverage-content active" id="line-coverage">
+                            <div class="report">
+                                <pre>${data.coverage_report.line || 'No report available'}</pre>
+                            </div>
+                        </div>
+                        <div class="coverage-content" id="function-coverage">
+                            <div class="report">
+                                <pre>${data.coverage_report.function || 'No report available'}</pre>
+                            </div>
+                        </div>
+                        <div class="coverage-content" id="pytest-output">
+                            <div class="report">
+                                <pre>${escapeHtml(data.test_output || 'No test output available')}</pre>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="test-code-container">
+                        <h2>Generated Test Code</h2>
+                        <button id="copyTestCode">Copy Test Code</button>
+                        <pre id="testCode">${escapeHtml(data.test_code)}</pre>
+                    </div>
+                `;
+
+                console.log('Test container HTML updated');
+
+                // 重新绑定事件
+                bindResultEvents();
+                console.log('Result events bound');
+            }
+
+            function escapeHtml(text) {
+                const div = document.createElement('div');
+                div.textContent = text;
+                return div.innerHTML;
+            }
+
+            function bindResultEvents() {
+                // 绑定tab切换
+                const tabs = document.querySelectorAll('.coverage-tab');
+                const contents = document.querySelectorAll('.coverage-content');
+
+                tabs.forEach(tab => {
+                    tab.addEventListener('click', () => {
+                        tabs.forEach(t => t.classList.remove('active'));
+                        contents.forEach(c => c.classList.remove('active'));
+                        tab.classList.add('active');
+                        const targetId = tab.getAttribute('data-target');
+                        document.getElementById(targetId).classList.add('active');
+                    });
+                });
+
+                // 绑定返回按钮
+                const goBackBtn = document.getElementById('goBackButton');
+                if (goBackBtn) {
+                    goBackBtn.addEventListener('click', function() {
+                        location.reload();
+                    });
+                }
+
+                // 绑定复制按钮
+                const copyBtn = document.getElementById('copyTestCode');
+                if (copyBtn) {
+                    copyBtn.addEventListener('click', function() {
+                        const testCode = document.getElementById('testCode').innerText;
+                        navigator.clipboard.writeText(testCode).then(() => {
+                            alert('Test code copied to clipboard!');
+                        });
+                    });
+                }
             }
         });
 
