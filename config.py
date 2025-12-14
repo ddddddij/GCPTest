@@ -19,7 +19,7 @@ class AgenticConfig:
     # ===== LLM参数 =====
     ANALYSIS_TEMPERATURE = 0.3      # 代码分析温度（低温度更精确）
     GENERATION_TEMPERATURE = 0.7    # 测试生成温度（中等温度更创造）
-    MAX_TOKENS = 20000              # 最大token数（增加以支持更复杂的代码）
+    MAX_TOKENS = 4000               # 最大token数（智谱GLM的限制，prompt约1500 + output 4000 = 5500 < 8192）
 
     # ===== Agent超时设置 =====
     AGENT_TIMEOUT = 60              # Agent执行超时（秒）

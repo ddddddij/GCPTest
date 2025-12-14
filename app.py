@@ -87,7 +87,10 @@ def clear_chat():
 def index():
     if request.method == 'POST':
         try:
-            test_requirements = request.form.get('test_requirements')
+            # 获取原始需求（新增 - 功能规格）
+            original_requirements = request.form.get('original_requirements', '')
+            # 获取测试策略（可选）
+            test_requirements = request.form.get('test_requirements', '')
             # 获取目标覆盖率参数（可选，默认90%）
             target_coverage = float(request.form.get('target_coverage', 90.0))
 
@@ -108,6 +111,7 @@ def index():
             if USE_AGENTIC:
                 app.logger.info("使用Agentic模式生成测试用例")
                 test_cases = generate_test_cases_agentic(
+                    original_requirements,
                     test_requirements,
                     file_path,
                     module_name,
@@ -115,7 +119,7 @@ def index():
                 )
             else:
                 app.logger.info("使用传统模式生成测试用例")
-                test_cases = generate_test_cases(test_requirements, file_path, module_name)
+                test_cases = generate_test_cases(original_requirements, test_requirements, file_path, module_name)
 
             test_case_file_path = create_test_case_file(test_cases, file_path)
 
@@ -160,6 +164,9 @@ def generate_stream():
     流式生成测试用例，通过SSE实时返回迭代进度
     """
     try:
+        # 获取原始需求（功能规格）
+        original_requirements = request.form.get('original_requirements', '')
+        # 获取测试策略（可选）
         test_requirements = request.form.get('test_requirements', '')
         target_coverage = float(request.form.get('target_coverage', 90.0))
 
@@ -201,6 +208,7 @@ def generate_stream():
 
                     state = generator.generate_tests(
                         source_code=code_content,
+                        original_requirements=original_requirements,
                         test_requirements=test_requirements,
                         module_name=module_name,
                         target_coverage=target_coverage,
@@ -310,12 +318,13 @@ def generate_stream():
 # 配置：是否使用Agentic模式（可通过环境变量控制）
 USE_AGENTIC = os.getenv('USE_AGENTIC', 'true').lower() == 'true'
 
-def generate_test_cases_agentic(test_requirements, file_path, module_name, target_coverage=90.0):
+def generate_test_cases_agentic(original_requirements, test_requirements, file_path, module_name, target_coverage=90.0):
     """
     使用Agentic工作流生成测试用例
 
     Args:
-        test_requirements: 测试需求
+        original_requirements: 原始业务需求（功能规格）
+        test_requirements: 测试策略需求（可选）
         file_path: 源代码文件路径
         module_name: 模块名
         target_coverage: 目标覆盖率（默认90%）
@@ -329,10 +338,15 @@ def generate_test_cases_agentic(test_requirements, file_path, module_name, targe
             code_content = f.read()
 
         app.logger.info(f"开始Agentic测试生成: 模块={module_name}, 目标覆盖率={target_coverage}%")
+        if original_requirements:
+            app.logger.info(f"使用原始需求生成测试（基于需求的正确性验证）")
+        else:
+            app.logger.info(f"未提供原始需求，将基于代码逻辑推理生成测试")
 
         # 执行Agentic工作流
         state = agentic_generator.generate_tests(
             source_code=code_content,
+            original_requirements=original_requirements,
             test_requirements=test_requirements,
             module_name=module_name,
             target_coverage=target_coverage,

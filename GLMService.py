@@ -10,12 +10,18 @@ class GLMService:
         self.model_id = os.getenv('MODEL_ID')
         self.conversations: Dict[str, List[Dict]] = {}  # 存储多个会话的历史记录
 
-    def chat(self, message: str, conversation_id: str = None) -> str:
+        # 添加logger
+        import logging
+        self.logger = logging.getLogger("GLMService")
+        self.logger.setLevel(logging.INFO)
+
+    def chat(self, message: str, conversation_id: str = None, max_tokens: int = 1000) -> str:
         """
         Handle chat messages using GLM model with conversation memory
         Args:
             message (str): User's chat message
             conversation_id (str): Unique identifier for the conversation
+            max_tokens (int): Maximum tokens for response
         Returns:
             str: Model's response
         """
@@ -42,14 +48,36 @@ class GLMService:
             'model': self.model_id,
             'messages': self.conversations[conversation_id],
             'temperature': 0.7,
-            'max_tokens': 1000
+            'max_tokens': max_tokens  # 使用传入的max_tokens参数
         }
 
         try:
-            response = requests.post(self.api_url, headers=headers, json=data)
+            response = requests.post(self.api_url, headers=headers, json=data, timeout=30)
+
+            # 记录请求详情
+            print(f"[DEBUG] API请求详情:")
+            print(f"  URL: {self.api_url}")
+            print(f"  Model: {self.model_id}")
+            print(f"  Max Tokens: {max_tokens}")
+            print(f"  Messages Count: {len(data['messages'])}")
+            print(f"  Status Code: {response.status_code}")
+
             response.raise_for_status()
             result = response.json()
+
+            # 检查响应格式
+            if 'choices' not in result:
+                print(f"[ERROR] API响应格式错误，缺少choices字段")
+                print(f"[ERROR] 完整响应: {json.dumps(result, ensure_ascii=False)}")
+                return "API response format error: missing 'choices' field"
+
+            if len(result['choices']) == 0:
+                print(f"[ERROR] API响应的choices数组为空")
+                return "API response error: empty choices array"
+
             assistant_message = result['choices'][0]['message']['content']
+
+            print(f"[DEBUG] LLM成功返回，内容长度: {len(assistant_message)}")
 
             # 将助手的回复添加到对话历史
             self.conversations[conversation_id].append({
@@ -62,9 +90,92 @@ class GLMService:
                 self.conversations[conversation_id] = self.conversations[conversation_id][-20:]
 
             return assistant_message
-        except Exception as e:
-            print(f"Error in chat: {str(e)}")
+        except requests.exceptions.HTTPError as e:
+            # HTTP错误（4xx, 5xx）
+            print(f"[ERROR] HTTP Error: {e}")
+            print(f"[ERROR] Status Code: {e.response.status_code}")
+            print(f"[ERROR] Response Body: {e.response.text}")
             return "I apologize, but I'm having trouble processing your message right now. Please try again later."
+        except requests.exceptions.Timeout as e:
+            print(f"[ERROR] Request Timeout: {e}")
+            return "I apologize, but I'm having trouble processing your message right now. Please try again later."
+        except requests.exceptions.RequestException as e:
+            print(f"[ERROR] Request Exception: {e}")
+            return "I apologize, but I'm having trouble processing your message right now. Please try again later."
+        except KeyError as e:
+            print(f"[ERROR] KeyError accessing response: {e}")
+            print(f"[ERROR] Response structure: {json.dumps(result, ensure_ascii=False)[:500]}")
+            return "I apologize, but I'm having trouble processing your message right now. Please try again later."
+        except Exception as e:
+            # 详细记录错误信息
+            print(f"[ERROR] Unexpected error in chat: {str(e)}")
+            print(f"[ERROR] Error type: {type(e).__name__}")
+            import traceback
+            print(f"[ERROR] Full traceback:\n{traceback.format_exc()}")
+            return "I apologize, but I'm having trouble processing your message right now. Please try again later."
+
+    def chat_once(self, message: str, temperature: float = 0.7, max_tokens: int = 2000) -> str:
+        """
+        单次对话，不保留历史（适合Agent使用）
+
+        Args:
+            message: 用户消息
+            temperature: 温度参数
+            max_tokens: 最大token数
+
+        Returns:
+            模型响应
+        """
+        headers = {
+            'Authorization': f'Bearer {self.api_key}',
+            'Content-Type': 'application/json'
+        }
+
+        # 单次对话，不使用历史
+        data = {
+            'model': self.model_id,
+            'messages': [{
+                'role': 'user',
+                'content': message
+            }],
+            'temperature': temperature,
+            'max_tokens': max_tokens
+        }
+
+        try:
+            self.logger.info(f"[chat_once] 开始API请求")
+            self.logger.info(f"[chat_once] URL: {self.api_url}")
+            self.logger.info(f"[chat_once] Model: {self.model_id}")
+            self.logger.info(f"[chat_once] Prompt Length: {len(message)} chars (~{len(message)//4} tokens)")
+            self.logger.info(f"[chat_once] Max Tokens: {max_tokens}")
+
+            response = requests.post(self.api_url, headers=headers, json=data, timeout=60)
+
+            self.logger.info(f"[chat_once] Status Code: {response.status_code}")
+
+            response.raise_for_status()
+            result = response.json()
+
+            if 'choices' not in result or len(result['choices']) == 0:
+                self.logger.error(f"[chat_once] Invalid API response format")
+                self.logger.error(f"[chat_once] Response: {json.dumps(result, ensure_ascii=False)[:500]}")
+                return "API response error"
+
+            assistant_message = result['choices'][0]['message']['content']
+            self.logger.info(f"[chat_once] LLM返回成功，长度: {len(assistant_message)} chars")
+
+            return assistant_message
+
+        except requests.exceptions.HTTPError as e:
+            self.logger.error(f"[chat_once] HTTP Error: {e}")
+            self.logger.error(f"[chat_once] Status Code: {e.response.status_code}")
+            self.logger.error(f"[chat_once] Response: {e.response.text[:1000]}")
+            return "API HTTP Error"
+        except Exception as e:
+            self.logger.error(f"[chat_once] Error: {str(e)}")
+            import traceback
+            self.logger.error(f"[chat_once] Traceback:\n{traceback.format_exc()}")
+            return "API Error"
 
     def clear_conversation(self, conversation_id: str = None) -> bool:
         """

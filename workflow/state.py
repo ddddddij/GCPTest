@@ -32,8 +32,9 @@ class TestGenerationState:
 
     # ===== 输入参数 =====
     source_code: str                              # 源代码
-    test_requirements: str                        # 测试需求
-    module_name: str                              # 模块名
+    original_requirements: str = ""               # 原始需求（功能规格）- 用于确定正确的断言值
+    test_requirements: str = ""                   # 测试策略需求（可选）- 用于定制测试策略
+    module_name: str = ""                         # 模块名
     target_coverage: float = 90.0                 # 目标覆盖率
 
     # ===== 处理过程数据 =====

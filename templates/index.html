@@ -315,6 +315,48 @@
         @keyframes spin {
             to { transform: rotate(360deg); }
         }
+
+        /* 输入框统一样式 */
+        textarea {
+            width: 100%;
+            padding: 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: 'Roboto', sans-serif;
+            box-sizing: border-box;
+            margin-bottom: 15px;
+            resize: vertical;
+        }
+
+        /* 原始需求输入框 - 主要输入 */
+        #original_requirements {
+            border: 2px solid #667eea;
+            background: #fff;
+        }
+
+        #original_requirements:focus {
+            border-color: #764ba2;
+            background: #fff;
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+        }
+
+        /* 测试策略输入框 - 可选输入 */
+        #test_requirements {
+            border: 2px dashed #ccc;
+            background: #f9f9f9;
+        }
+
+        #test_requirements:focus {
+            border-color: #999;
+            background: #fff;
+            outline: none;
+        }
+
+        /* Label样式优化 */
+        label span {
+            display: inline-block;
+        }
     </style>
 </head>
 
@@ -431,9 +473,20 @@
             </div>
 
             <form method="post" enctype="multipart/form-data" id="generateForm">
-                <!-- <label for="test_requirements">请输入测试需求：</label> -->
-                <label for="test_requirements">Please enter your test requirements：</label>
-                <textarea id="test_requirements" name="test_requirements" rows="3"></textarea>
+                <!-- 新增：原始需求输入框 -->
+                <label for="original_requirements">
+                    <span style="color: white; font-weight: bold;">📋 Original Requirements (Business Spec):</span>
+                </label>
+                <textarea id="original_requirements" name="original_requirements" rows="6"
+                          placeholder="Example:&#10;## Discount Rules&#10;- SAVE10: 10% discount (×0.9), e.g. $100 → $90&#10;- SAVE20: 20% discount (×0.8)&#10;&#10;## Shipping Rules&#10;- VIP or order ≥ $99: Free shipping&#10;- Remote areas (Tibet/Xinjiang/Qinghai): $20&#10;- Other areas: $10"></textarea>
+
+                <!-- 测试策略（改为可选） -->
+                <label for="test_requirements">
+                    <span>🎯 Test Strategy (Optional):</span>
+                    <span style="font-size: 12px; opacity: 0.7; font-weight: normal;">Leave blank to use intelligent strategy based on requirements</span>
+                </label>
+                <textarea id="test_requirements" name="test_requirements" rows="3"
+                          placeholder="Optional: Specify coverage targets, special test scenarios, etc."></textarea>
 
                 <!-- Target Coverage Input -->
                 <label for="target_coverage">Target Coverage (%)：</label>

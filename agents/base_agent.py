@@ -41,7 +41,7 @@ class BaseAgent(ABC):
 
     def _call_llm(self, prompt: str, temperature: float = 0.7, max_tokens: int = 2000) -> str:
         """
-        调用LLM
+        调用LLM（无历史，适合Agent）
 
         Args:
             prompt: 提示词
@@ -52,9 +52,8 @@ class BaseAgent(ABC):
             LLM响应
         """
         try:
-            # 使用临时会话ID，避免影响聊天功能
-            session_id = f"agent_{self.name}_{id(self)}"
-            response = self.glm_service.chat(prompt, session_id)
+            # 使用chat_once方法，不保留历史
+            response = self.glm_service.chat_once(prompt, temperature, max_tokens)
             return response
         except Exception as e:
             self.logger.error(f"LLM调用失败: {str(e)}")

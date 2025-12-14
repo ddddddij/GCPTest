@@ -66,8 +66,9 @@ class AgenticTestGenerator:
     def generate_tests(
         self,
         source_code: str,
-        test_requirements: str,
-        module_name: str,
+        original_requirements: str = "",
+        test_requirements: str = "",
+        module_name: str = "",
         target_coverage: float = 90.0,
         max_iterations: int = 3
     ) -> TestGenerationState:
@@ -76,7 +77,8 @@ class AgenticTestGenerator:
 
         Args:
             source_code: 源代码
-            test_requirements: 测试需求
+            original_requirements: 原始业务需求（功能规格）
+            test_requirements: 测试策略需求（可选）
             module_name: 模块名
             target_coverage: 目标覆盖率
             max_iterations: 最大迭代次数
@@ -87,6 +89,7 @@ class AgenticTestGenerator:
         # 初始化状态
         state = TestGenerationState(
             source_code=source_code,
+            original_requirements=original_requirements,
             test_requirements=test_requirements,
             module_name=module_name,
             target_coverage=target_coverage,

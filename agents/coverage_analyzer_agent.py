@@ -333,48 +333,75 @@ class CoverageAnalyzerAgent(BaseAgent):
 
         # 格式化缺口信息
         uncovered_lines_str = ', '.join(map(str, gaps.uncovered_lines[:10])) if gaps.uncovered_lines else "无"
-        uncovered_funcs_str = ', '.join(gaps.uncovered_functions[:5]) if gaps.uncovered_functions else "无"
-        uncovered_branches_str = '\n'.join([f"  - {b}" for b in gaps.uncovered_branches[:3]]) if gaps.uncovered_branches else "  - 无"
 
-        prompt = f"""你是Python测试专家。请分析以下覆盖率缺口，给出3-5条具体的测试优化建议。
+        # 获取未覆盖行的代码上下文
+        uncovered_code_context = self._get_uncovered_lines_context(
+            state.source_code,
+            gaps.uncovered_lines[:10]
+        )
 
-## 当前状态
-- 当前覆盖率: {current_coverage:.1f}%
-- 目标覆盖率: {state.target_coverage}%
-- 差距: {state.target_coverage - current_coverage:.1f}%
+        prompt = f"""分析覆盖率缺口，给出3-5条具体的测试建议。
 
-## 覆盖率缺口
-**未覆盖的代码行**: {uncovered_lines_str}
+## 当前覆盖率
+- 当前: {current_coverage:.1f}%
+- 目标: {state.target_coverage}%
+- 未覆盖行: {uncovered_lines_str}
 
-**未覆盖的函数**: {uncovered_funcs_str}
+## 未覆盖代码（需要覆盖的具体行）
 
-**未覆盖的分支**:
-{uncovered_branches_str}
-
-## 源代码
-```python
-{state.source_code[:500]}...  # 显示前500字符
-```
-
-## 已有测试代码
-```python
-{state.test_code[:500]}...  # 显示前500字符
-```
+{uncovered_code_context}
 
 ## 任务
-请给出3-5条具体的测试建议，每条建议应说明：
-1. 需要测试的具体场景
-2. 如何构造测试数据
-3. 预期能提升多少覆盖率
 
-格式要求（每条一行，以 "- " 开头）：
-- 建议1: 针对第X行的if分支，测试...场景，预期提升5%覆盖率
-- 建议2: 为函数Y增加边界条件测试，使用...测试数据
-- 建议3: ...
+分析每个未覆盖的行，给出具体的测试建议：
+1. **这行代码在什么条件下执行？**（查看if条件、函数参数等）
+2. **如何构造测试数据让它执行？**（具体的参数值、数据结构）
+3. **注意区分两层验证**：
+   - 如果是 `if 'key' not in data` → 测试时不包含key
+   - 如果是 `if not data['key']` 或 `if data['key'] == ''` → 测试时包含key但值为空/None/[]
+4. **注意数值条件**：
+   - `if x >= 99` 的else → 需要 x < 99
+   - 注意折扣：99×0.9=89.1 < 99（不满足>=99）
 
-请给出建议：
+输出格式（每行一条建议）：
+- 第X行：条件[...] → 测试数据[...]
+- 第Y行：函数Z的else分支 → 使用无效参数[...]
+
+给出建议：
 """
         return prompt
+
+    def _get_uncovered_lines_context(self, source_code: str, line_numbers: List[int]) -> str:
+        """
+        获取未覆盖行的代码上下文
+
+        Args:
+            source_code: 源代码
+            line_numbers: 未覆盖的行号列表
+
+        Returns:
+            格式化的代码上下文字符串
+        """
+        if not line_numbers:
+            return "无未覆盖行"
+
+        lines = source_code.split('\n')
+        context_parts = []
+
+        for line_no in sorted(line_numbers):
+            if 1 <= line_no <= len(lines):
+                # 获取上下文（前后各1行）
+                start = max(0, line_no - 2)
+                end = min(len(lines), line_no + 1)
+
+                context_lines = []
+                for i in range(start, end):
+                    prefix = "→" if i == line_no - 1 else " "
+                    context_lines.append(f"  {prefix} {i+1}: {lines[i]}")
+
+                context_parts.append('\n'.join(context_lines))
+
+        return '\n\n'.join(context_parts[:5])  # 最多显示5个上下文
 
     def _parse_suggestions(self, response: str) -> List[str]:
         """
