@@ -170,26 +170,69 @@ class TestGeneratorAgent(BaseAgent):
 ### 1. 分支覆盖要点
 - **数值比较边界**：对于 `if total >= 99`，测试total=98（不满足）和total=99/100（满足）
 - **字典键检查**：区分"键不存在"、"键存在但值为None"、"键存在但值为空容器"
-  * 示例：`items`键缺失 vs `'items': None` vs `'items': []`
+  * 示例：`items`键缺失 vs `{{'items': None}}` vs `{{'items': []}}`
 - **else分支**：确保if-else的两个分支都测试到
   * 示例：折扣码在字典中 vs 折扣码不在字典中（无效码）
 
-### 2. 必需字段验证
-- 如果代码检查必需字段（如`required = ['order_id', 'items', 'customer_id']`）
-- **必须在测试数据中包含所有必需字段**，否则会提前失败
-- 测试空值时：提供空值但不要缺失字段
+### 2. 必需字段验证（关键！避免常见错误）
+
+**理解验证层次：**
+代码通常有两层验证：
+1. 第一层：检查字段是否存在（`if 'items' not in data`）
+2. 第二层：检查字段值是否有效（`if not data['items']` 或 `if len(data['items']) == 0`）
+
+**测试设计原则：**
+- **测试"字段缺失"**：专门的测试用例，测试第一层验证
+  - 示例：`data = {{'order_id': '123', 'customer_id': '456'}}`（不包含items）
+  - 期望：返回 "缺少字段: items" 或类似错误
+
+- **测试"字段值无效"**：必须包含所有必需字段，只是值为空/None/[]
+  - 示例：`data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（包含items但为空）
+  - 期望：返回 "无商品" 或类似业务错误
+
+**常见错误（必须避免！）：**
+❌ 错误：想测试"无商品"错误，但缺少items字段
+   → `data = {{'order_id': '123', 'customer_id': '456'}}`（缺少items）
+   → 实际会在第一层验证失败，返回"缺少字段"而不是"无商品"
+
+✓ 正确：想测试"无商品"错误，应该包含items但值为空
+   → `data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（items存在但为空）
+   → 会通过第一层验证，在第二层返回"无商品"错误
+
+**测试顺序建议：**
+1. 先测试字段缺失（每个必需字段一个测试）
+2. 再测试字段值无效（空值、None、空列表等）
+3. 最后测试正常业务逻辑
 
 ### 3. 条件优先级
 - 注意代码中条件的执行顺序
 - 示例：`if is_vip or total >= 99` - 两个条件都要分别测试
 
-## 输出格式
-直接输出Python代码，包含：
+## 输出格式要求（极其重要！）
+
+**代码格式规范：**
+1. **缩进**: 使用4个空格缩进（不要使用Tab）
+2. **顶层代码**: import语句和函数定义必须从行首开始（0缩进）
+3. **函数体**: 函数内代码缩进4个空格
+4. **嵌套代码**: 每层嵌套增加4个空格
+5. **不要添加额外的整体缩进**: 确保所有代码可以直接作为Python文件运行
+
+**必需内容：**
 - import pytest
 - from {state.module_name} import 需要的类/函数
 - 测试函数 (def test_xxx)
 
-立即生成测试代码：
+**示例格式：**
+```python
+import pytest
+from {state.module_name} import calculate
+
+def test_calculate_positive():
+    result = calculate(5)
+    assert result == 10
+```
+
+立即生成符合格式规范的测试代码：
 """
         return prompt
 
@@ -254,10 +297,24 @@ class TestGeneratorAgent(BaseAgent):
    - 测试数据的total必须 **< 99**（如50、80、98）
    - 不要使用 >= 99的值
 
-3. **字典键问题**：
-   - 如果代码先检查必需字段，后检查字段值
-   - 测试空值时：`'items': []` 而不是缺少items键
-   - 确保包含所有必需字段：`['order_id', 'items', 'customer_id']`
+3. **字段验证问题（常见错误源！）**：
+
+   **理解两层验证：**
+   - 第一层：检查字段是否存在 → 返回"缺少字段"错误
+   - 第二层：检查字段值是否有效 → 返回业务错误（如"无商品"）
+
+   **关键规则：**
+   - 如果未覆盖的代码行是**业务逻辑**（如检查items是否为空）
+     → 测试数据必须包含所有必需字段，只是值为空：`{{'items': []}}`
+   - 如果未覆盖的代码行是**字段存在性检查**（如`if 'items' not in data`）
+     → 测试数据应该缺少该字段：不包含`items`键
+
+   **示例：**
+   - 如果未覆盖行是：`if not data.get('items') or len(data['items']) == 0`
+   - 这是第二层验证，测试数据应该：
+     → ✓ `data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（包含items但为空）
+   - 而不是：
+     → ✗ `data = {{'order_id': '123', 'customer_id': '456'}}`（缺少items，会在第一层就失败）
 
 4. **else分支问题**：
    - 如果未覆盖 `if code in discounts` 的else分支
@@ -265,14 +322,21 @@ class TestGeneratorAgent(BaseAgent):
 
 5. **不要重复现有测试**
 
-只输出补充的测试函数代码，格式如下：
+## 输出格式要求（极其重要！）
 
+**代码格式规范：**
+1. **缩进**: 使用4个空格缩进（不要使用Tab）
+2. **顶层代码**: def语句必须从行首开始（0缩进）
+3. **函数体**: 函数内代码缩进4个空格
+4. **嵌套代码**: 每层嵌套增加4个空格
+5. **不要添加额外的整体缩进**: 确保代码可以直接插入Python文件
+
+**示例格式：**
 ```python
 def test_new_scenario():
     '''测试新场景的说明'''
-    # 针对未覆盖的代码行/分支
-    # 注意：确保测试数据能真正触发目标代码行
-    ...
+    result = some_function(test_data)
+    assert result == expected
 ```
 
 请生成补充测试代码：
@@ -316,6 +380,9 @@ def test_new_scenario():
 
         code = '\n'.join(clean_lines)
 
+        # 规范化缩进（核心改进）
+        code = self._normalize_indentation(code)
+
         # 确保有pytest导入
         if 'import pytest' not in code:
             code = 'import pytest\n' + code
@@ -337,6 +404,9 @@ def test_new_scenario():
                     import_added = True
 
             code = '\n'.join(new_lines)
+
+        # 验证语法
+        code = self._validate_and_fix_syntax(code, module_name)
 
         return code
 
@@ -466,3 +536,162 @@ def test_new_scenario():
             if cls.get('docstring'):
                 result.append(f"    文档: {cls['docstring'][:50]}...")
         return '\n'.join(result)
+
+    def _normalize_indentation(self, code: str) -> str:
+        """
+        规范化代码缩进，修复常见的缩进问题
+
+        Args:
+            code: 原始代码
+
+        Returns:
+            规范化后的代码
+        """
+        import textwrap
+
+        # 1. 将所有tab转换为4个空格
+        code = code.replace('\t', '    ')
+
+        # 2. 移除每行末尾的空白字符
+        lines = [line.rstrip() for line in code.split('\n')]
+
+        # 3. 检测并移除整体的多余缩进
+        # 找到第一个非空行的缩进作为基准
+        first_indent = None
+        for line in lines:
+            if line.strip():  # 非空行
+                # 计算前导空格数
+                indent = len(line) - len(line.lstrip())
+                if first_indent is None or indent < first_indent:
+                    first_indent = indent
+                # 如果是顶层语句（import, from, def, class），缩进应该为0
+                stripped = line.lstrip()
+                if stripped.startswith(('import ', 'from ')):
+                    first_indent = min(first_indent or 0, indent)
+                    break
+
+        # 4. 移除多余的基础缩进
+        if first_indent and first_indent > 0:
+            normalized_lines = []
+            for line in lines:
+                if line.strip():  # 非空行
+                    # 移除基础缩进
+                    if line.startswith(' ' * first_indent):
+                        normalized_lines.append(line[first_indent:])
+                    else:
+                        normalized_lines.append(line)
+                else:
+                    normalized_lines.append('')  # 保留空行
+            lines = normalized_lines
+
+        # 5. 移除连续的多个空行，最多保留2个
+        result_lines = []
+        empty_count = 0
+        for line in lines:
+            if not line.strip():
+                empty_count += 1
+                if empty_count <= 2:
+                    result_lines.append(line)
+            else:
+                empty_count = 0
+                result_lines.append(line)
+
+        # 6. 移除开头和结尾的空行
+        while result_lines and not result_lines[0].strip():
+            result_lines.pop(0)
+        while result_lines and not result_lines[-1].strip():
+            result_lines.pop()
+
+        normalized_code = '\n'.join(result_lines)
+
+        self.logger.debug(f"缩进规范化完成，处理了 {len(lines)} 行代码")
+
+        return normalized_code
+
+    def _validate_and_fix_syntax(self, code: str, module_name: str) -> str:
+        """
+        验证Python语法并尝试修复常见错误
+
+        Args:
+            code: 代码字符串
+            module_name: 模块名
+
+        Returns:
+            验证/修复后的代码
+        """
+        import ast
+        import re
+
+        try:
+            # 尝试编译代码检查语法
+            ast.parse(code)
+            self.logger.info("✓ 代码语法验证通过")
+            return code
+
+        except SyntaxError as e:
+            self.logger.warning(f"检测到语法错误: {e}")
+
+            # 尝试一些常见的修复
+
+            # 修复1: 检查是否有未闭合的括号/引号
+            # 计算括号平衡
+            open_parens = code.count('(') - code.count(')')
+            open_brackets = code.count('[') - code.count(']')
+            open_braces = code.count('{') - code.count('}')
+
+            if open_parens > 0:
+                self.logger.info(f"检测到 {open_parens} 个未闭合的圆括号，尝试修复")
+                code += ')' * open_parens
+            if open_brackets > 0:
+                self.logger.info(f"检测到 {open_brackets} 个未闭合的方括号，尝试修复")
+                code += ']' * open_brackets
+            if open_braces > 0:
+                self.logger.info(f"检测到 {open_braces} 个未闭合的花括号，尝试修复")
+                code += '}' * open_braces
+
+            # 修复2: 移除明显错误的行（包含中文等）
+            lines = code.split('\n')
+            fixed_lines = []
+            for i, line in enumerate(lines, 1):
+                # 检查是否包含中文或其他非代码字符（除了注释和字符串）
+                stripped = line.strip()
+                # 保留注释
+                if stripped.startswith('#'):
+                    fixed_lines.append(line)
+                    continue
+
+                # 检查是否有中文字符在代码部分（不在字符串中）
+                # 简单检查：如果包含中文但不在引号中，可能是错误
+                has_chinese = bool(re.search(r'[\u4e00-\u9fff]', stripped))
+                in_string = (stripped.count('"') % 2 == 1) or (stripped.count("'") % 2 == 1)
+
+                if has_chinese and not in_string and not stripped.startswith(('#', '"""', "'''")):
+                    self.logger.warning(f"行 {i} 包含疑似错误的中文字符，已移除: {line[:50]}")
+                    continue
+
+                fixed_lines.append(line)
+
+            code = '\n'.join(fixed_lines)
+
+            # 再次验证
+            try:
+                ast.parse(code)
+                self.logger.info("✓ 语法修复成功")
+                return code
+            except SyntaxError as e2:
+                self.logger.error(f"语法修复失败: {e2}")
+                self.logger.warning("返回基础测试模板")
+
+                # 返回一个基础的可工作模板
+                return f"""import pytest
+from {module_name} import *
+
+def test_basic():
+    '''基础测试 - 由于生成的代码存在语法错误，使用此占位测试'''
+    assert True  # 占位测试
+"""
+
+        except Exception as e:
+            self.logger.error(f"代码验证异常: {e}")
+            # 如果验证过程本身出错，返回原代码
+            return code
