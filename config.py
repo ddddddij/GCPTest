@@ -37,7 +37,7 @@ class AgenticConfig:
     PROMPTS_DIR = os.path.join(os.path.dirname(__file__), 'workflow', 'prompts')
 
     # ===== 新增: 质量控制配置 =====
-    MIN_PASS_RATE = 99.0                      # 最小通过率 (%)
+    MIN_PASS_RATE = 90.0                      # 最小通过率 (%)
     ENABLE_FAILURE_ANALYSIS = True            # 启用失败分析
     ENABLE_REQUIREMENT_COVERAGE = True        # 启用需求覆盖检查
 

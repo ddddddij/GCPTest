@@ -415,7 +415,7 @@
 
                 <div class="coverage-tabs">
                     <!-- <button class="coverage-tab active" data-target="line-coverage">行覆盖率</button> -->
-                    <button class="coverage-tab active" data-target="line-coverage">Line Coverage</button>
+                    <button class="coverage-tab active" data-target="line-coverage">Total Coverage</button>
                     <!-- <button class="coverage-tab" data-target="function-coverage">函数覆盖率</button> -->
                     <button class="coverage-tab" data-target="function-coverage">Function Coverage</button>
                 </div>
@@ -1051,6 +1051,11 @@
                 xhr.send(formData);
             }
 
+            // 添加全局变量追踪结果展示状态
+            let resultDisplayed = false;
+            let completeEventReceived = false;
+            let completeEventTimeout = null;
+
             function handleSSEEvent(data) {
                 console.log('SSE Event received:', data.event, data);
 
@@ -1080,21 +1085,68 @@
                         break;
 
                     case 'complete':
+                        console.log('Complete event received, waiting for final_result...');
                         statusMessage.innerHTML = `<span style="color: #4CAF50;">✓</span> Generation complete! ${data.test_count} tests generated, final coverage: ${data.final_coverage.toFixed(1)}%`;
+                        completeEventReceived = true;
+
+                        // 设置超时：如果3秒内没有收到final_result，刷新页面以获取结果
+                        completeEventTimeout = setTimeout(() => {
+                            if (!resultDisplayed) {
+                                console.log('Timeout waiting for final_result, reloading to fetch results...');
+                                statusMessage.innerHTML = '<span style="color: #2196F3;">⏳</span> Loading results...';
+                                // 刷新页面来获取已生成的结果
+                                window.location.reload();
+                            }
+                        }, 3000);
                         break;
 
                     case 'final_result':
                         console.log('Displaying final result...', {
                             has_coverage_report: !!data.coverage_report,
                             has_test_code: !!data.test_code,
-                            download_url: data.download_url
+                            download_url: data.download_url,
+                            error_occurred: data.error_occurred
                         });
+
+                        // 清除超时
+                        if (completeEventTimeout) {
+                            clearTimeout(completeEventTimeout);
+                            completeEventTimeout = null;
+                        }
+
+                        // 如果有错误但仍然有结果，显示警告
+                        if (data.error_occurred && data.error_message) {
+                            console.warn('Result generated with error:', data.error_message);
+                            statusMessage.innerHTML = `<span style="color: #FF9800;">⚠️</span> Completed with issues: ${data.error_message}`;
+                        }
+
+                        // 标记结果已显示
+                        resultDisplayed = true;
                         displayFinalResult(data);
                         break;
 
                     case 'error':
                         statusMessage.textContent = 'Error: ' + data.message;
                         console.error('Error event:', data.message);
+
+                        // 如果在 complete 之后收到错误，刷新页面获取可能已生成的结果
+                        if (completeEventReceived && !resultDisplayed) {
+                            console.log('Error after complete - reloading to fetch partial results...');
+                            setTimeout(() => {
+                                if (!resultDisplayed) {
+                                    statusMessage.innerHTML = '<span style="color: #FF9800;">⚠️</span> Loading partial results...';
+                                    window.location.reload();
+                                }
+                            }, 1000);
+                        } else if (!completeEventReceived) {
+                            // 如果在 complete 之前就出错，等待2秒后也尝试刷新，可能有部分结果
+                            console.log('Error before complete - will try to reload for any partial results...');
+                            setTimeout(() => {
+                                console.log('Attempting to reload for partial results...');
+                                statusMessage.innerHTML = '<span style="color: #FF9800;">⚠️</span> Checking for partial results...';
+                                window.location.reload();
+                            }, 2000);
+                        }
                         break;
 
                     case 'max_iterations_reached':
@@ -1193,80 +1245,117 @@
             function displayFinalResult(data) {
                 console.log('displayFinalResult called with data:', data);
 
-                // 隐藏进度区域
-                iterationProgress.classList.remove('active');
-                console.log('Hidden iteration progress');
+                try {
+                    // 验证数据完整性
+                    if (!data || !data.coverage_report) {
+                        console.error('Invalid data received:', data);
+                        alert('Error: Invalid result data received. Missing coverage report.');
+                        return;
+                    }
 
-                // 创建结果显示
-                const testContainer = document.querySelector('.test-container');
-                console.log('Test container found:', !!testContainer);
+                    if (!data.coverage_report.summary) {
+                        console.error('Invalid coverage report data:', data.coverage_report);
+                        alert('Error: Coverage report is missing summary data.');
+                        return;
+                    }
 
-                if (!testContainer) {
-                    console.error('Test container not found!');
-                    return;
+                    // 隐藏进度区域
+                    const iterationProgress = document.getElementById('iterationProgress');
+                    if (iterationProgress) {
+                        iterationProgress.classList.remove('active');
+                        iterationProgress.style.display = 'none';
+                        console.log('Hidden iteration progress');
+                    }
+
+                    // 创建结果显示
+                    const testContainer = document.querySelector('.test-container');
+                    console.log('Test container found:', !!testContainer);
+
+                    if (!testContainer) {
+                        console.error('Test container not found!');
+                        alert('Error: Cannot find result container element.');
+                        return;
+                    }
+
+                    testContainer.innerHTML = `
+                        <h1>Generated Results</h1>
+                        ${data.error_occurred ? `
+                        <div style="background: rgba(255, 152, 0, 0.1); border-left: 4px solid #FF9800; padding: 15px; margin-bottom: 20px; border-radius: 5px;">
+                            <h3 style="color: #FF9800; margin: 0 0 10px 0;">⚠️ Completed with Issues</h3>
+                            <p style="margin: 0; color: #666;">${data.error_message || 'Some errors occurred during generation, but partial results are available.'}</p>
+                        </div>
+                        ` : ''}
+                        <div class="results-header">
+                            <h2>Coverage Report</h2>
+                            <a href="${data.download_url || '#'}" class="download-button">Download Test Code</a>
+                            <button id="goBackButton" class="go-back-btn">Return</button>
+                        </div>
+
+                        <div class="coverage-container">
+                            <div class="coverage-summary">
+                                <h3>Coverage Summary</h3>
+                                <div class="summary-grid">
+                                    <div class="summary-item">
+                                        <span class="label">Line Coverage:</span>
+                                        <span class="value">${data.coverage_report.summary?.line_rate || 'N/A'}</span>
+                                    </div>
+                                    <div class="summary-item">
+                                        <span class="label">Branch Coverage:</span>
+                                        <span class="value">${data.coverage_report.summary?.branch_rate || 'N/A'}</span>
+                                    </div>
+                                    <div class="summary-item">
+                                        <span class="label">Function Coverage:</span>
+                                        <span class="value">${data.coverage_report.summary?.function_rate || 'N/A'}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="coverage-tabs">
+                                <button class="coverage-tab active" data-target="line-coverage">Total Coverage</button>
+                                <button class="coverage-tab" data-target="function-coverage">Function Coverage</button>
+                                <button class="coverage-tab" data-target="pytest-output">Test Results</button>
+                            </div>
+                            <div class="coverage-content active" id="line-coverage">
+                                <div class="report">
+                                    <pre>${data.coverage_report.line || 'No report available'}</pre>
+                                </div>
+                            </div>
+                            <div class="coverage-content" id="function-coverage">
+                                <div class="report">
+                                    <pre>${data.coverage_report.function || 'No report available'}</pre>
+                                </div>
+                            </div>
+                            <div class="coverage-content" id="pytest-output">
+                                <div class="report">
+                                    <pre>${escapeHtml(data.test_output || 'No test output available')}</pre>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="test-code-container">
+                            <h2>Generated Test Code</h2>
+                            <button id="copyTestCode">Copy Test Code</button>
+                            <pre id="testCode">${escapeHtml(data.test_code || 'No test code available')}</pre>
+                        </div>
+                    `;
+
+                    console.log('Test container HTML updated successfully');
+
+                    // 重新绑定事件
+                    bindResultEvents();
+                    console.log('Result events bound successfully');
+
+                } catch (error) {
+                    console.error('Error displaying final result:', error);
+                    alert('Error displaying results: ' + error.message);
+
+                    // 尝试显示错误信息给用户
+                    const statusMessage = document.getElementById('statusMessage');
+                    if (statusMessage) {
+                        statusMessage.textContent = 'Error displaying results. Please check console for details.';
+                        statusMessage.style.color = '#f44336';
+                    }
                 }
-
-                testContainer.innerHTML = `
-                    <h1>Generated Results</h1>
-                    <div class="results-header">
-                        <h2>Coverage Report</h2>
-                        <a href="${data.download_url}" class="download-button">Download Test Code</a>
-                        <button id="goBackButton" class="go-back-btn">Return</button>
-                    </div>
-
-                    <div class="coverage-container">
-                        <div class="coverage-summary">
-                            <h3>Coverage Summary</h3>
-                            <div class="summary-grid">
-                                <div class="summary-item">
-                                    <span class="label">Line Coverage:</span>
-                                    <span class="value">${data.coverage_report.summary?.line_rate || 'N/A'}</span>
-                                </div>
-                                <div class="summary-item">
-                                    <span class="label">Branch Coverage:</span>
-                                    <span class="value">${data.coverage_report.summary?.branch_rate || 'N/A'}</span>
-                                </div>
-                                <div class="summary-item">
-                                    <span class="label">Function Coverage:</span>
-                                    <span class="value">${data.coverage_report.summary?.function_rate || 'N/A'}</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="coverage-tabs">
-                            <button class="coverage-tab active" data-target="line-coverage">Line Coverage</button>
-                            <button class="coverage-tab" data-target="function-coverage">Function Coverage</button>
-                            <button class="coverage-tab" data-target="pytest-output">Test Results</button>
-                        </div>
-                        <div class="coverage-content active" id="line-coverage">
-                            <div class="report">
-                                <pre>${data.coverage_report.line || 'No report available'}</pre>
-                            </div>
-                        </div>
-                        <div class="coverage-content" id="function-coverage">
-                            <div class="report">
-                                <pre>${data.coverage_report.function || 'No report available'}</pre>
-                            </div>
-                        </div>
-                        <div class="coverage-content" id="pytest-output">
-                            <div class="report">
-                                <pre>${escapeHtml(data.test_output || 'No test output available')}</pre>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="test-code-container">
-                        <h2>Generated Test Code</h2>
-                        <button id="copyTestCode">Copy Test Code</button>
-                        <pre id="testCode">${escapeHtml(data.test_code)}</pre>
-                    </div>
-                `;
-
-                console.log('Test container HTML updated');
-
-                // 重新绑定事件
-                bindResultEvents();
-                console.log('Result events bound');
             }
 
             function escapeHtml(text) {

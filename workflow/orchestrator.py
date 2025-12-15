@@ -140,7 +140,7 @@ class AgenticTestGenerator:
             })
 
             # ===== 迭代循环 =====
-            while state.should_continue():
+            while state.should_continue() and state.iteration < state.max_iterations:
                 iteration_num = state.iteration + 1
                 self._log_iteration_header(iteration_num)
 
@@ -271,14 +271,6 @@ class AgenticTestGenerator:
 
                 # 准备下一轮迭代
                 state.iteration += 1
-
-                if state.iteration >= state.max_iterations:
-                    self.logger.info("已达到最大迭代次数")
-                    self._emit_status('max_iterations_reached', {
-                        'iterations': state.iteration,
-                        'final_coverage': state.get_current_coverage()
-                    })
-                    break
 
                 self._log_separator()
 

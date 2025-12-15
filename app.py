@@ -220,21 +220,31 @@ def generate_stream():
                     test_filename = f'test_{module_name}.py'
                     download_url = f'/download/{test_filename}'
 
-                    final_result_event = {
-                        'event': 'final_result',
-                        'coverage_report': state.coverage_report,
-                        'test_output': state.pytest_output or 'Tests completed successfully',
-                        'download_url': download_url,
-                        'test_code': state.test_code
-                    }
-
-                    # 验证JSON可序列化并发送
+                    # 确保覆盖率报告可序列化
                     try:
+                        # 安全地构建覆盖率报告
+                        safe_coverage_report = {
+                            'summary': state.coverage_report.get('summary', {}),
+                            'line': str(state.coverage_report.get('line', '')),
+                            'function': str(state.coverage_report.get('function', '')),
+                            'branch': str(state.coverage_report.get('branch', ''))
+                        }
+
+                        final_result_event = {
+                            'event': 'final_result',
+                            'coverage_report': safe_coverage_report,
+                            'test_output': state.pytest_output or 'Tests completed successfully',
+                            'download_url': download_url,
+                            'test_code': state.test_code
+                        }
+
+                        # 验证JSON可序列化
                         json.dumps(final_result_event, ensure_ascii=False)
                         event_queue.put(final_result_event)
                         app.logger.info("Final result event added to queue")
-                    except (TypeError, ValueError) as json_error:
-                        app.logger.error(f"JSON serialization error: {json_error}")
+
+                    except Exception as json_error:
+                        app.logger.error(f"Final result error: {json_error}", exc_info=True)
                         # 发送简化版本
                         simplified_result = {
                             'event': 'final_result',
@@ -254,7 +264,39 @@ def generate_stream():
                     import traceback as tb
                     app.logger.error(f"Generation error: {str(e)}\n{tb.format_exc()}")
                     result_holder['error'] = str(e)
-                    event_queue.put({'event': 'error', 'message': str(e)})
+
+                    # 即使出错，也尝试发送已有的结果
+                    if result_holder.get('state'):
+                        state = result_holder['state']
+                        try:
+                            test_filename = f'test_{module_name}.py'
+                            download_url = f'/download/{test_filename}'
+
+                            safe_coverage_report = {
+                                'summary': state.coverage_report.get('summary', {}) if state.coverage_report else {},
+                                'line': str(state.coverage_report.get('line', '')) if state.coverage_report else 'N/A',
+                                'function': str(state.coverage_report.get('function', '')) if state.coverage_report else 'N/A',
+                                'branch': str(state.coverage_report.get('branch', '')) if state.coverage_report else 'N/A'
+                            }
+
+                            final_result_event = {
+                                'event': 'final_result',
+                                'coverage_report': safe_coverage_report,
+                                'test_output': state.pytest_output or 'Tests partially completed',
+                                'download_url': download_url,
+                                'test_code': state.test_code or '# No test code generated',
+                                'error_occurred': True,
+                                'error_message': str(e)
+                            }
+
+                            event_queue.put(final_result_event)
+                            app.logger.info("Final result event (with error) added to queue")
+                        except Exception as final_error:
+                            app.logger.error(f"Failed to send final result after error: {final_error}")
+                            event_queue.put({'event': 'error', 'message': str(e)})
+                    else:
+                        # 如果连state都没有，只发送错误事件
+                        event_queue.put({'event': 'error', 'message': str(e)})
                 finally:
                     event_queue.put(None)  # 发送结束信号
 
@@ -471,14 +513,6 @@ skip_covered = false
                         # 索引:     0          1      2      3       4       5      6+
                         if len(parts) >= 6:
                             try:
-                                # 提取行覆盖率（Cover列，包含%）
-                                for i, part in enumerate(parts):
-                                    if '%' in part:
-                                        coverage_str = part.rstrip('%')
-                                        line_coverage = float(coverage_str)
-                                        app.logger.info(f"从报告中提取行覆盖率: {line_coverage}%")
-                                        break
-
                                 # 提取语句数据 - Stmts列是索引1，Miss列是索引2
                                 total_stmts = int(parts[1])
                                 missed_stmts = int(parts[2])
@@ -487,17 +521,24 @@ skip_covered = false
                                 total_branches = int(parts[3])
                                 partial_branches = int(parts[4])
 
-                                # 如果所有语句都未执行（行覆盖率为0%），分支覆盖率也应该是0%
+                                # 计算行覆盖率：(Stmts - Miss) / Stmts * 100
+                                if total_stmts > 0:
+                                    line_coverage = ((total_stmts - missed_stmts) / total_stmts) * 100.0
+                                    app.logger.info(f"行覆盖率计算: ({total_stmts} - {missed_stmts}) / {total_stmts} = {line_coverage:.1f}%")
+                                else:
+                                    line_coverage = 0.0
+                                    app.logger.info("代码中没有语句，行覆盖率设为0%")
+
+                                # 计算分支覆盖率：(Branch - BrPart) / Branch * 100
+                                # BrPart=部分覆盖的分支数，Branch-BrPart=完全覆盖的分支数
                                 if total_stmts > 0 and missed_stmts == total_stmts:
+                                    # 如果所有语句都未执行，分支覆盖率也应该是0%
                                     branch_coverage = 0.0
                                     app.logger.info(f"所有代码未执行，分支覆盖率设为0%")
                                 elif total_branches > 0:
-                                    # 修正: BrPart表示至少部分覆盖的分支数，其余分支完全未覆盖
-                                    # 正确计算分支覆盖率: 覆盖的分支 / 总分支 * 100
-                                    # 注意: BrPart是部分覆盖的分支，(Branch - BrPart)是完全未覆盖的分支
-                                    covered_branches = partial_branches  # BrPart是至少有部分覆盖的分支
-                                    branch_coverage = (covered_branches / total_branches) * 100
-                                    app.logger.info(f"分支覆盖率计算: {partial_branches}(部分覆盖) / {total_branches}(总分支) = {branch_coverage:.1f}%")
+                                    fully_covered_branches = total_branches - partial_branches
+                                    branch_coverage = (fully_covered_branches / total_branches) * 100.0
+                                    app.logger.info(f"分支覆盖率计算: ({total_branches} - {partial_branches})(完全覆盖) / {total_branches}(总分支) = {branch_coverage:.1f}%")
                                 else:
                                     branch_coverage = 100.0  # 没有分支则认为100%覆盖
                                     app.logger.info("代码中没有分支，分支覆盖率设为100%")
@@ -507,13 +548,23 @@ skip_covered = false
                         else:
                             # 可能是没有分支的情况，格式: filename.py  Stmts  Miss  Cover  Missing
                             app.logger.info(f"报告格式可能不包含分支信息，parts长度: {len(parts)}")
-                            for part in reversed(parts):
-                                if '%' in part:
-                                    coverage_str = part.rstrip('%')
-                                    line_coverage = float(coverage_str)
-                                    branch_coverage = 100.0  # 没有分支列，认为100%
-                                    app.logger.info(f"从报告中提取行覆盖率: {line_coverage}%, 无分支信息")
-                                    break
+                            try:
+                                # 提取语句数据
+                                total_stmts = int(parts[1])
+                                missed_stmts = int(parts[2])
+
+                                # 计算行覆盖率：(Stmts - Miss) / Stmts * 100
+                                if total_stmts > 0:
+                                    line_coverage = ((total_stmts - missed_stmts) / total_stmts) * 100.0
+                                else:
+                                    line_coverage = 0.0
+
+                                branch_coverage = 100.0  # 没有分支列，认为100%
+                                app.logger.info(f"行覆盖率计算: ({total_stmts} - {missed_stmts}) / {total_stmts} = {line_coverage:.1f}%, 无分支信息")
+                            except (ValueError, IndexError) as e:
+                                app.logger.warning(f"解析简化格式覆盖率失败: {e}, parts={parts}")
+                                line_coverage = 0
+                                branch_coverage = 100.0
                         break
 
             except (IndexError, ValueError) as e:

@@ -151,15 +151,23 @@ class TestGenerationState:
         Returns:
             True表示无改进应停止
         """
-        if len(self.iteration_history) < window + 1:
+        # 修改：只需要 window 条记录，不需要 window + 1
+        if len(self.iteration_history) < window:
             return False
 
+        # 获取最近window轮的记录
         recent = self.iteration_history[-window:]
-        previous = self.iteration_history[-window - 1]
 
-        for record in recent:
-            coverage_delta = record['coverage'] - previous['coverage']
-            pass_rate_delta = record['pass_rate'] - previous['pass_rate']
+        # 检查是否所有值都相同（无改进）
+        if len(recent) < 2:
+            return False
+
+        first_coverage = recent[0]['coverage']
+        first_pass_rate = recent[0]['pass_rate']
+
+        for record in recent[1:]:
+            coverage_delta = abs(record['coverage'] - first_coverage)
+            pass_rate_delta = abs(record['pass_rate'] - first_pass_rate)
 
             if coverage_delta >= threshold or pass_rate_delta >= threshold:
                 return False  # 有改进
