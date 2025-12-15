@@ -128,10 +128,12 @@ class CodeAnalyzerAgent(BaseAgent):
                 func_info = {
                     'name': node.name,
                     'lineno': node.lineno,
+                    'end_lineno': node.end_lineno,
                     'args': [arg.arg for arg in node.args.args],
                     'returns': safe_unparse(node.returns) if node.returns else None,
                     'decorators': [safe_unparse(d) for d in node.decorator_list],
                     'is_async': False,
+                    'is_public': not node.name.startswith('_'),
                     'docstring': ast.get_docstring(node)
                 }
                 functions.append(func_info)
@@ -140,10 +142,12 @@ class CodeAnalyzerAgent(BaseAgent):
                 func_info = {
                     'name': node.name,
                     'lineno': node.lineno,
+                    'end_lineno': node.end_lineno,
                     'args': [arg.arg for arg in node.args.args],
                     'returns': safe_unparse(node.returns) if node.returns else None,
                     'decorators': [safe_unparse(d) for d in node.decorator_list],
                     'is_async': True,
+                    'is_public': not node.name.startswith('_'),
                     'docstring': ast.get_docstring(node)
                 }
                 functions.append(func_info)

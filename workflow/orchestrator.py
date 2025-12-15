@@ -193,7 +193,12 @@ class AgenticTestGenerator:
                     break
 
                 current_coverage = state.get_current_coverage()
-                self.logger.info(f"✓ 测试执行完成，当前覆盖率: {current_coverage:.1f}%")
+                pass_rate = state.get_pass_rate()  # 新增: 获取通过率
+
+                self.logger.info(
+                    f"✓ 测试执行完成, 覆盖率: {current_coverage:.1f}%, "
+                    f"通过率: {pass_rate:.1f}%"  # 新增: 显示通过率
+                )
 
                 # 获取分支覆盖率
                 branch_rate = '0%'
@@ -207,7 +212,8 @@ class AgenticTestGenerator:
                     'status': 'completed',
                     'data': {
                         'line_coverage': current_coverage,
-                        'branch_coverage': branch_rate
+                        'branch_coverage': branch_rate,
+                        'pass_rate': pass_rate  # 新增: 发送通过率
                     }
                 })
 
@@ -242,12 +248,20 @@ class AgenticTestGenerator:
                 self._emit_status('iteration_end', {
                     'iteration': iteration_num,
                     'current_coverage': state.get_current_coverage(),
+                    'pass_rate': state.get_pass_rate(),  # 新增: 发送通过率
                     'target_reached': state.is_complete
                 })
 
-                # 检查是否完成
+                # 新增: 记录迭代历史
+                state.iteration_history.append({
+                    'iteration': iteration_num,
+                    'coverage': current_coverage,
+                    'pass_rate': pass_rate
+                })
+
+                # 检查是否完成 (should_continue()已包含新的质量目标检查)
                 if state.is_complete:
-                    self.logger.info("✓ 已达到目标覆盖率！")
+                    self.logger.info("✓ 已达到质量目标!")
                     break
 
                 # 检查覆盖率提升

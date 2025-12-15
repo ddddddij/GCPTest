@@ -4,6 +4,29 @@
 
 from typing import List, Dict, Optional
 from dataclasses import dataclass, field
+import logging
+
+
+@dataclass
+class TestQualityMetrics:
+    """测试质量指标"""
+    # 基础指标
+    total_tests: int = 0
+    passed_tests: int = 0
+    failed_tests: int = 0
+    pass_rate: float = 0.0  # 百分比
+
+    # 失败分类
+    code_bugs: List[Dict] = field(default_factory=list)
+    # 示例: [{'test': 'test_xxx', 'reason': '代码未实现XX', 'code_issue': '第65行'}]
+
+    test_bugs: List[Dict] = field(default_factory=list)
+    # 示例: [{'test': 'test_yyy', 'reason': '测试未理解短路逻辑', 'fix': '使用total<99'}]
+
+    # 需求覆盖 (可选, 仅当有original_requirements时计算)
+    requirement_coverage: float = 0.0
+    covered_scenarios: List[str] = field(default_factory=list)
+    missing_scenarios: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -53,6 +76,10 @@ class TestGenerationState:
     agent_messages: List[Dict] = field(default_factory=list)  # Agent消息
     error_messages: List[str] = field(default_factory=list)   # 错误消息
 
+    # ===== 新增: 质量指标和历史记录 =====
+    quality_metrics: Optional[TestQualityMetrics] = None      # 测试质量指标
+    iteration_history: List[Dict] = field(default_factory=list)  # 迭代历史
+
     def add_message(self, agent: str, message: str, data: dict = None):
         """
         添加Agent消息
@@ -91,13 +118,69 @@ class TestGenerationState:
         except (ValueError, TypeError):
             return 0.0
 
+    def get_pass_rate(self) -> float:
+        """
+        获取测试通过率
+
+        Returns:
+            测试通过率百分比
+        """
+        if not self.quality_metrics or self.quality_metrics.total_tests == 0:
+            return 0.0
+        return self.quality_metrics.pass_rate
+
+    def _check_quality_target_met(self) -> bool:
+        """
+        检查质量目标是否达成 (覆盖率 + 通过率)
+
+        Returns:
+            是否达成质量目标
+        """
+        coverage_ok = self.get_current_coverage() >= self.target_coverage
+        pass_rate_ok = self.get_pass_rate() >= 99.0  # 允许1%失败
+        return coverage_ok and pass_rate_ok
+
+    def _check_no_improvement(self, window: int = 2, threshold: float = 1.0) -> bool:
+        """
+        检查连续N轮是否无改进
+
+        Args:
+            window: 检查窗口 (默认2轮)
+            threshold: 改进阈值 (默认1%)
+
+        Returns:
+            True表示无改进应停止
+        """
+        if len(self.iteration_history) < window + 1:
+            return False
+
+        recent = self.iteration_history[-window:]
+        previous = self.iteration_history[-window - 1]
+
+        for record in recent:
+            coverage_delta = record['coverage'] - previous['coverage']
+            pass_rate_delta = record['pass_rate'] - previous['pass_rate']
+
+            if coverage_delta >= threshold or pass_rate_delta >= threshold:
+                return False  # 有改进
+
+        return True  # 连续N轮无改进
+
     def should_continue(self) -> bool:
         """
         判断是否应该继续迭代
 
+        停止条件 (满足任一):
+        1. is_complete=True (覆盖率+通过率都达标)
+        2. 达到最大迭代次数
+        3. 有严重错误
+        4. 连续N轮无改进 (新增)
+
         Returns:
             是否继续
         """
+        logger = logging.getLogger("TestGenerationState")
+
         # 如果已完成，不继续
         if self.is_complete:
             return False
@@ -110,9 +193,18 @@ class TestGenerationState:
         if self.error_messages:
             return False
 
-        # 如果已达到目标覆盖率，不继续
-        if self.get_current_coverage() >= self.target_coverage:
+        # 新增: 检查质量目标 (覆盖率 + 通过率)
+        if self._check_quality_target_met():
             self.is_complete = True
+            logger.info(
+                f"已达到质量目标: 覆盖率{self.get_current_coverage():.1f}%, "
+                f"通过率{self.get_pass_rate():.1f}%"
+            )
+            return False
+
+        # 新增: 检查连续无改进
+        if self._check_no_improvement(window=2, threshold=1.0):
+            logger.info("连续2轮覆盖率和通过率均无明显改进, 提前停止")
             return False
 
         return True

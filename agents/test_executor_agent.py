@@ -5,7 +5,7 @@
 import os
 import tempfile
 from .base_agent import BaseAgent
-from workflow.state import TestGenerationState
+from workflow.state import TestGenerationState, TestQualityMetrics
 
 
 class TestExecutorAgent(BaseAgent):
@@ -63,16 +63,26 @@ class TestExecutorAgent(BaseAgent):
             # 3. 提取当前覆盖率
             current_coverage = state.get_current_coverage()
 
+            # 3.5 新增: 解析质量指标
+            quality_metrics = self._parse_test_results(pytest_output)
+            state.quality_metrics = quality_metrics
+            pass_rate = quality_metrics.pass_rate
+
             self.log(state, f"测试执行完成", {
                 'coverage': f"{current_coverage:.1f}%",
+                'pass_rate': f"{pass_rate:.1f}%",  # 新增
+                'passed': quality_metrics.passed_tests,  # 新增
+                'failed': quality_metrics.failed_tests,  # 新增
                 'line_rate': coverage_report.get('summary', {}).get('line_rate', 'N/A'),
                 'function_rate': coverage_report.get('summary', {}).get('function_rate', 'N/A')
             })
 
-            # 4. 检查是否达到目标
-            if current_coverage >= state.target_coverage:
+            # 4. 修改: 同时检查覆盖率和通过率
+            if current_coverage >= state.target_coverage and pass_rate >= 99.0:
                 state.is_complete = True
-                self.log(state, f"✓ 已达到目标覆盖率 {state.target_coverage}%")
+                self.log(state, f"✓ 达到目标: 覆盖率{current_coverage:.1f}%, 通过率{pass_rate:.1f}%")
+            elif current_coverage >= state.target_coverage:
+                self.log(state, f"覆盖率达标但有{quality_metrics.failed_tests}个失败测试, 继续优化")
 
         except Exception as e:
             self.log_error(state, e)
@@ -230,3 +240,45 @@ class TestExecutorAgent(BaseAgent):
             raise Exception("测试执行超时")
         except Exception as e:
             raise Exception(f"简化版pytest执行失败: {e}")
+
+    def _parse_test_results(self, pytest_output: str) -> TestQualityMetrics:
+        """
+        解析pytest输出, 提取质量指标
+
+        Args:
+            pytest_output: pytest执行输出
+
+        Returns:
+            质量指标对象
+        """
+        import re
+
+        metrics = TestQualityMetrics()
+
+        # 解析测试统计
+        # 格式1: "3 failed, 16 passed in 0.05s"
+        match = re.search(r'(\d+)\s+failed.*?(\d+)\s+passed', pytest_output)
+        if match:
+            metrics.failed_tests = int(match.group(1))
+            metrics.passed_tests = int(match.group(2))
+        else:
+            # 格式2: "19 passed in 0.05s" (全部通过)
+            match = re.search(r'(\d+)\s+passed', pytest_output)
+            if match:
+                metrics.passed_tests = int(match.group(1))
+                metrics.failed_tests = 0
+
+        metrics.total_tests = metrics.passed_tests + metrics.failed_tests
+
+        if metrics.total_tests > 0:
+            metrics.pass_rate = (metrics.passed_tests / metrics.total_tests) * 100.0
+        else:
+            metrics.pass_rate = 0.0
+
+        self.logger.info(
+            f"测试统计: {metrics.passed_tests}通过, "
+            f"{metrics.failed_tests}失败, "
+            f"通过率{metrics.pass_rate:.1f}%"
+        )
+
+        return metrics

@@ -90,7 +90,8 @@ class CoverageAnalyzerAgent(BaseAgent):
         # 解析未覆盖的函数
         uncovered_functions = self._parse_uncovered_functions(
             state.source_code,
-            coverage_report
+            coverage_report,
+            state.code_analysis
         )
 
         return CoverageGap(
@@ -230,47 +231,92 @@ class CoverageAnalyzerAgent(BaseAgent):
     def _parse_uncovered_functions(
         self,
         source_code: str,
-        coverage_report: dict
+        coverage_report: dict,
+        code_analysis
     ) -> List[str]:
         """
-        解析未覆盖的函数
+        基于行号范围识别未测试的函数（通用方法）
+
+        策略：
+        1. 从coverage report解析uncovered_lines
+        2. 对每个函数，检查其行号范围是否完全在uncovered_lines中
+        3. 如果函数的所有行都未覆盖 → 该函数未被测试
 
         Args:
             source_code: 源代码
             coverage_report: 覆盖率报告
+            code_analysis: 代码分析结果
 
         Returns:
             未覆盖函数名列表
         """
         uncovered_functions = []
 
-        # 使用AST获取所有函数
         try:
-            tree = ast.parse(source_code)
-            all_functions = []
+            # 步骤1：解析未覆盖的行号
+            uncovered_lines = set()
+            line_report = coverage_report.get('line', '')
 
-            for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
-                    all_functions.append(node.name)
+            if not line_report:
+                return uncovered_functions
 
-            # 从function coverage report中提取已覆盖的函数
-            function_report = coverage_report.get('function', '')
+            # 从报告中提取Missing列（例如："67-79, 93-103"）
+            for line in line_report.split('\n'):
+                # 跳过表头、分隔线和TOTAL行
+                if 'Name' in line or '---' in line or 'TOTAL' in line:
+                    continue
 
-            if function_report:
-                # 查找标记为 "Not covered" 的函数
-                for line in function_report.split('\n'):
-                    if 'Not covered' in line or 'not covered' in line.lower():
-                        # 提取函数名
-                        for func_name in all_functions:
-                            if func_name in line:
-                                uncovered_functions.append(func_name)
-                                break
+                # 只处理源代码文件（不包含test_）
+                if '.py' in line and 'test_' not in line:
+                    parts = line.split()
 
-            # 如果function report不可用，返回空列表
-            return list(set(uncovered_functions))
+                    # 找到百分比列
+                    percent_index = -1
+                    for i, part in enumerate(parts):
+                        if '%' in part:
+                            percent_index = i
+                            break
 
-        except SyntaxError:
-            self.logger.warning("无法解析源代码以提取函数名")
+                    # 百分比后面的所有部分都是Missing行号
+                    if percent_index >= 0 and percent_index < len(parts) - 1:
+                        for missing_part in parts[percent_index + 1:]:
+                            if re.search(r'\d', missing_part):
+                                # 移除可能的逗号
+                                missing_part = missing_part.rstrip(',')
+                                # 使用已有的_parse_line_ranges方法
+                                line_numbers = self._parse_line_ranges(missing_part)
+                                uncovered_lines.update(line_numbers)
+
+            # 步骤2：检查每个公开函数是否被覆盖
+            if code_analysis and hasattr(code_analysis, 'functions'):
+                for func in code_analysis.functions:
+                    # 只检查公开函数（无下划线前缀）
+                    if func.get('is_public', True):
+                        func_start = func.get('lineno')
+                        func_end = func.get('end_lineno', func_start)
+
+                        if func_start and func_end:
+                            # 函数的所有行号
+                            func_lines = set(range(func_start, func_end + 1))
+
+                            # 计算未覆盖比例
+                            if len(func_lines) > 0:
+                                uncovered_in_func = func_lines & uncovered_lines
+                                uncovered_ratio = len(uncovered_in_func) / len(func_lines)
+
+                                # 如果函数的至少80%的行都未覆盖 → 认为该函数未被测试
+                                if uncovered_ratio >= 0.8:
+                                    uncovered_functions.append(func['name'])
+                                    self.logger.info(
+                                        f"识别到未测试函数: {func['name']} "
+                                        f"(第{func_start}-{func_end}行, "
+                                        f"未覆盖率{uncovered_ratio*100:.0f}%)"
+                                    )
+
+            return uncovered_functions
+
+        except Exception as e:
+            self.logger.warning(f"解析未覆盖函数失败: {e}")
             return []
 
     def _generate_suggestions_with_llm(

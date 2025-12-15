@@ -36,6 +36,15 @@ class AgenticConfig:
     # ===== Prompt模板路径 =====
     PROMPTS_DIR = os.path.join(os.path.dirname(__file__), 'workflow', 'prompts')
 
+    # ===== 新增: 质量控制配置 =====
+    MIN_PASS_RATE = 99.0                      # 最小通过率 (%)
+    ENABLE_FAILURE_ANALYSIS = True            # 启用失败分析
+    ENABLE_REQUIREMENT_COVERAGE = True        # 启用需求覆盖检查
+
+    # ===== 新增: 早停控制 =====
+    NO_IMPROVEMENT_WINDOW = 2                 # 无改进检测窗口(轮数)
+    IMPROVEMENT_THRESHOLD = 1.0               # 改进阈值 (%)
+
     @classmethod
     def get_config_dict(cls) -> dict:
         """获取配置字典"""

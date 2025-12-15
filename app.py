@@ -215,6 +215,41 @@ def generate_stream():
                         max_iterations=3
                     )
                     result_holder['state'] = state
+
+                    # 构建并发送final_result事件
+                    test_filename = f'test_{module_name}.py'
+                    download_url = f'/download/{test_filename}'
+
+                    final_result_event = {
+                        'event': 'final_result',
+                        'coverage_report': state.coverage_report,
+                        'test_output': state.pytest_output or 'Tests completed successfully',
+                        'download_url': download_url,
+                        'test_code': state.test_code
+                    }
+
+                    # 验证JSON可序列化并发送
+                    try:
+                        json.dumps(final_result_event, ensure_ascii=False)
+                        event_queue.put(final_result_event)
+                        app.logger.info("Final result event added to queue")
+                    except (TypeError, ValueError) as json_error:
+                        app.logger.error(f"JSON serialization error: {json_error}")
+                        # 发送简化版本
+                        simplified_result = {
+                            'event': 'final_result',
+                            'coverage_report': {
+                                'summary': state.coverage_report.get('summary', {}),
+                                'line': str(state.coverage_report.get('line', ''))[:1000],
+                                'function': str(state.coverage_report.get('function', ''))[:1000]
+                            },
+                            'test_output': str(state.pytest_output or '')[:500],
+                            'download_url': download_url,
+                            'test_code': state.test_code
+                        }
+                        event_queue.put(simplified_result)
+                        app.logger.info("Simplified final result event added to queue")
+
                 except Exception as e:
                     import traceback as tb
                     app.logger.error(f"Generation error: {str(e)}\n{tb.format_exc()}")
@@ -240,65 +275,6 @@ def generate_stream():
 
             # 等待线程结束
             thread.join(timeout=10)
-
-            # 如果有结果，发送最终结果
-            if result_holder['state']:
-                state = result_holder['state']
-
-                try:
-                    # orchestrator 已经生成了测试文件并执行了测试
-                    # 直接使用 state 中的数据，不需要重新生成
-                    app.logger.info(f"Using existing coverage report from state")
-
-                    # 测试文件路径可以根据 module_name 推导出来
-                    test_filename = f'test_{module_name}.py'
-                    test_case_file_path = os.path.join(upload_folder, test_filename)
-
-                    # 构建下载URL
-                    download_url = f'/download/{test_filename}'
-
-                    # 使用 state 中已有的覆盖率报告
-                    coverage_reports = state.coverage_report
-                    app.logger.info(f"Coverage report from state: {coverage_reports.get('summary', {})}")
-
-                    # 使用 state 中已有的 pytest 输出
-                    pytest_output = state.pytest_output or 'Tests completed successfully'
-
-                    final_result = {
-                        'event': 'final_result',
-                        'coverage_report': coverage_reports,
-                        'test_output': pytest_output,
-                        'download_url': download_url,
-                        'test_code': state.test_code
-                    }
-
-                    # 验证数据可以序列化
-                    try:
-                        json_data = json.dumps(final_result, ensure_ascii=False)
-                        app.logger.info(f"Final result JSON length: {len(json_data)}")
-                        yield f"data: {json_data}\n\n"
-                        app.logger.info("Final result sent successfully")
-                    except (TypeError, ValueError) as json_error:
-                        app.logger.error(f"JSON serialization error: {json_error}")
-                        # 发送简化版本
-                        simplified_result = {
-                            'event': 'final_result',
-                            'coverage_report': {
-                                'summary': coverage_reports.get('summary', {}),
-                                'line': str(coverage_reports.get('line', '')),
-                                'function': str(coverage_reports.get('function', ''))
-                            },
-                            'test_output': str(test_output)[:500],
-                            'download_url': download_url,
-                            'test_code': state.test_code
-                        }
-                        yield f"data: {json.dumps(simplified_result, ensure_ascii=False)}\n\n"
-
-                except Exception as e:
-                    import traceback as tb
-                    error_msg = f"Final result error: {str(e)}"
-                    app.logger.error(f"{error_msg}\n{tb.format_exc()}")
-                    yield f"data: {json.dumps({'event': 'error', 'message': error_msg})}\n\n"
 
         return Response(
             generate(),
@@ -516,10 +492,12 @@ skip_covered = false
                                     branch_coverage = 0.0
                                     app.logger.info(f"所有代码未执行，分支覆盖率设为0%")
                                 elif total_branches > 0:
-                                    # 正常计算分支覆盖率: (总分支 - 未完全覆盖的分支) / 总分支 * 100
-                                    covered_branches = total_branches - partial_branches
+                                    # 修正: BrPart表示至少部分覆盖的分支数，其余分支完全未覆盖
+                                    # 正确计算分支覆盖率: 覆盖的分支 / 总分支 * 100
+                                    # 注意: BrPart是部分覆盖的分支，(Branch - BrPart)是完全未覆盖的分支
+                                    covered_branches = partial_branches  # BrPart是至少有部分覆盖的分支
                                     branch_coverage = (covered_branches / total_branches) * 100
-                                    app.logger.info(f"分支覆盖率计算: ({total_branches} - {partial_branches}) / {total_branches} = {branch_coverage:.1f}%")
+                                    app.logger.info(f"分支覆盖率计算: {partial_branches}(部分覆盖) / {total_branches}(总分支) = {branch_coverage:.1f}%")
                                 else:
                                     branch_coverage = 100.0  # 没有分支则认为100%覆盖
                                     app.logger.info("代码中没有分支，分支覆盖率设为100%")

@@ -2,6 +2,7 @@
 测试生成Agent - 负责生成和优化测试用例
 """
 
+from typing import List, Dict
 from .base_agent import BaseAgent
 from workflow.state import TestGenerationState
 from config import AgenticConfig
@@ -79,7 +80,7 @@ class TestGeneratorAgent(BaseAgent):
 
     def _generate_gap_filling_tests(self, state: TestGenerationState) -> TestGenerationState:
         """
-        生成补充测试用例（填补覆盖率缺口）
+        生成补充测试用例（增强版：同时修复失败测试和提升覆盖率）
 
         Args:
             state: 当前状态
@@ -89,22 +90,40 @@ class TestGeneratorAgent(BaseAgent):
         """
         self.log(state, f"生成补充测试用例 (迭代 {state.iteration})")
 
-        if not state.coverage_gaps:
-            self.log(state, "无覆盖率缺口信息，跳过补充生成")
+        # 新增: 失败分析
+        failure_analysis = self._analyze_test_failures(state)
+
+        # 更新质量指标中的失败分类
+        if state.quality_metrics:
+            state.quality_metrics.code_bugs = failure_analysis['code_bugs']
+            state.quality_metrics.test_bugs = failure_analysis['test_bugs']
+
+        # 决定生成策略
+        has_test_bugs = len(failure_analysis['test_bugs']) > 0
+        has_code_bugs = len(failure_analysis['code_bugs']) > 0
+        needs_coverage = (
+            state.coverage_gaps and
+            (state.coverage_gaps.uncovered_lines or
+             state.coverage_gaps.uncovered_functions)
+        )
+
+        if has_code_bugs:
+            self.logger.warning(
+                f"检测到{len(failure_analysis['code_bugs'])}个代码问题, "
+                "建议修复源代码后重新运行"
+            )
+
+        if has_test_bugs:
+            self.logger.info(
+                f"检测到{len(failure_analysis['test_bugs'])}个测试脚本错误, 将生成修复版本"
+            )
+
+        if not needs_coverage and not has_test_bugs:
+            self.log(state, "无覆盖率缺口且无测试问题, 跳过补充生成")
             return state
 
-        # 如果没有实际的缺口，跳过
-        if (not state.coverage_gaps.uncovered_lines and
-            not state.coverage_gaps.uncovered_functions and
-            not state.coverage_gaps.uncovered_branches):
-            self.log(state, "无实际覆盖率缺口，跳过补充生成")
-            return state
-
-        # 提取失败测试的错误信息（如果有）
-        failed_test_feedback = self._extract_test_failures(state)
-
-        # 构建Prompt（包含失败反馈）
-        prompt = self._build_gap_filling_prompt(state, failed_test_feedback)
+        # 构建增强的prompt (包含失败反馈)
+        prompt = self._build_gap_filling_prompt_v2(state, failure_analysis)
 
         try:
             # 调用LLM
@@ -187,6 +206,29 @@ class TestGeneratorAgent(BaseAgent):
         # 从需求中提取明确的值和规则
         requirements_values = self._extract_requirements_values(state.original_requirements)
 
+        # 构建需要测试的函数详情
+        functions_section = ""
+        if analysis and hasattr(analysis, 'functions') and analysis.functions:
+            functions_section = "\n## 需要测试的函数\n\n**必须为以下每个公开函数生成测试用例：**\n\n"
+            for func in analysis.functions:
+                if func.get('is_public', True):
+                    args_str = ', '.join(func.get('args', []))
+                    func_name = func.get('name', 'unknown')
+                    functions_section += f"### {func_name}({args_str})\n"
+
+                    # 添加函数位置信息
+                    start_line = func.get('lineno', '?')
+                    end_line = func.get('end_lineno', '?')
+                    functions_section += f"- 位置：第{start_line}-{end_line}行\n"
+
+                    # 添加文档字符串说明
+                    if func.get('docstring'):
+                        docstring = func['docstring'][:200]
+                        functions_section += f"- 说明：{docstring}\n"
+
+                    # 明确要求
+                    functions_section += f"- **要求：必须生成至少3个测试用例**\n\n"
+
         prompt = f"""生成pytest测试代码。基于需求生成断言，确保高覆盖率。
 
 ## 原始需求（断言的唯一依据）
@@ -194,11 +236,11 @@ class TestGeneratorAgent(BaseAgent):
 {state.original_requirements}
 
 {requirements_values}
-
+{functions_section}
 ## 代码信息
 - 模块: {state.module_name}
-- 函数: {', '.join(functions_list)}
-- 类: {', '.join(classes_list)}
+- 函数总数: {len(functions_list)}
+- 类: {', '.join(classes_list) if classes_list else '无'}
 - 分支数: {len(analysis.branches)}
 
 ```python
@@ -475,16 +517,39 @@ def test_function_description():
         """
         analysis = state.code_analysis
 
+        # 构建需要测试的函数详情
+        functions_section = ""
+        if analysis and hasattr(analysis, 'functions') and analysis.functions:
+            functions_section = "\n## 需要测试的函数\n\n**必须为以下每个公开函数生成测试用例：**\n\n"
+            for func in analysis.functions:
+                if func.get('is_public', True):
+                    args_str = ', '.join(func.get('args', []))
+                    func_name = func.get('name', 'unknown')
+                    functions_section += f"### {func_name}({args_str})\n"
+
+                    # 添加函数位置信息
+                    start_line = func.get('lineno', '?')
+                    end_line = func.get('end_lineno', '?')
+                    functions_section += f"- 位置：第{start_line}-{end_line}行\n"
+
+                    # 添加文档字符串说明
+                    if func.get('docstring'):
+                        docstring = func['docstring'][:200]
+                        functions_section += f"- 说明：{docstring}\n"
+
+                    # 明确要求
+                    functions_section += f"- **要求：必须生成至少3个测试用例**\n\n"
+
         prompt = f"""生成pytest测试代码。
 
 ⚠️ **重要提示**：未提供原始业务需求，将基于代码逻辑推理生成测试。
 这种模式下生成的测试主要用于回归测试，可能无法发现业务逻辑错误。
 建议用户提供原始需求以提高测试质量。
-
+{functions_section}
 ## 代码信息
 - 模块: {state.module_name}
-- 函数: {', '.join(functions_list)}
-- 类: {', '.join(classes_list)}
+- 函数总数: {len(functions_list)}
+- 类: {', '.join(classes_list) if classes_list else '无'}
 - 分支数: {len(analysis.branches)}
 - 边界条件: {', '.join(analysis.edge_cases[:3])}
 - 异常: {', '.join(analysis.exceptions[:3])}
@@ -1194,7 +1259,10 @@ def test_cover_line_X():
 
     def _remove_chinese_punctuation(self, code: str) -> str:
         """
-        主动移除代码中的中文标点符号（保留注释和文档字符串中的）
+        改进版：只替换中文标点为英文标点，不删除代码行
+
+        对于代码语句（赋值、函数定义等），将全角标点替换为半角标点
+        对于纯注释，如果包含纯中文标点则移除
 
         Args:
             code: 原始代码
@@ -1202,56 +1270,83 @@ def test_cover_line_X():
         Returns:
             清理后的代码
         """
-        import re
-
-        # 中文标点符号列表
-        chinese_punctuation = '、。，！？；：""''（）【】《》'
-
         lines = code.split('\n')
-        cleaned_lines = []
+        fixed_lines = []
         removed_count = 0
+        replaced_count = 0
 
-        for line_num, line in enumerate(lines, 1):
+        for line in lines:
             stripped = line.strip()
 
-            # 保留注释（整行注释）
+            # 跳过空行
+            if not stripped:
+                fixed_lines.append(line)
+                continue
+
+            # 保留注释（但检查是否有纯中文标点）
             if stripped.startswith('#'):
-                cleaned_lines.append(line)
+                # 对注释，检测纯中文标点（不包括全角引号）
+                chinese_only_punct = '、。！？；《》'
+                if any(p in line for p in chinese_only_punct):
+                    self.logger.warning(f"移除包含中文标点的注释: {stripped[:50]}")
+                    removed_count += 1
+                else:
+                    fixed_lines.append(line)
                 continue
 
             # 保留文档字符串（三引号）
             if stripped.startswith(('"""', "'''")):
-                cleaned_lines.append(line)
+                fixed_lines.append(line)
                 continue
 
-            # 检查是否有中文标点在代码部分（不在字符串内）
-            # 简单策略：统计引号，如果在引号外有中文标点，移除该行
-            has_chinese_punct = any(punct in line for punct in chinese_punctuation)
+            # 检测是否为代码语句（包含赋值、函数调用等）
+            is_code_statement = (
+                '=' in line or
+                'def ' in line or
+                'class ' in line or
+                'import ' in line or
+                'from ' in line or
+                'assert ' in line or
+                'return ' in line or
+                'if ' in line or
+                'for ' in line or
+                'while ' in line
+            )
 
-            if has_chinese_punct:
-                # 检查是否在字符串内（粗略检查：计算引号）
-                # 如果是在assert语句的字符串中，可能是合法的
-                if 'assert' in line or 'def test_' in line:
-                    # 检查引号平衡
-                    single_quotes = line.count("'")
-                    double_quotes = line.count('"')
+            if is_code_statement:
+                # 对代码语句，只替换全角标点为半角，不删除
+                fixed_line = line
+                original_line = line
 
-                    # 如果引号成对，中文标点可能在字符串内，保留
-                    if single_quotes % 2 == 0 and double_quotes % 2 == 0:
-                        cleaned_lines.append(line)
-                        continue
+                # 全角 → 半角替换
+                fixed_line = fixed_line.replace('"', '"').replace('"', '"')
+                fixed_line = fixed_line.replace(''', "'").replace(''', "'")
+                fixed_line = fixed_line.replace('，', ',')
+                fixed_line = fixed_line.replace('：', ':')
+                fixed_line = fixed_line.replace('（', '(').replace('）', ')')
+                fixed_line = fixed_line.replace('【', '[').replace('】', ']')
 
-                # 如果包含中文标点且不在字符串内，移除该行
-                self.logger.warning(f"移除第{line_num}行（包含代码中的中文标点）: {line[:60]}")
-                removed_count += 1
-                continue
+                if fixed_line != original_line:
+                    self.logger.info(f"替换全角标点: {original_line.strip()[:50]}...")
+                    replaced_count += 1
 
-            cleaned_lines.append(line)
+                fixed_lines.append(fixed_line)
+            else:
+                # 对其他行（可能是普通语句），也检测纯中文标点
+                chinese_only_punct = '、。！？；《》'
+                if any(p in line for p in chinese_only_punct):
+                    self.logger.warning(f"移除包含中文标点的行: {stripped[:50]}")
+                    removed_count += 1
+                else:
+                    fixed_lines.append(line)
 
         if removed_count > 0:
-            self.logger.info(f"✓ 移除了 {removed_count} 行包含中文标点的代码")
+            self.logger.info(f"✓ 移除了 {removed_count} 行中文标点注释")
 
-        return '\n'.join(cleaned_lines)
+        if replaced_count > 0:
+            self.logger.info(f"✓ 替换了 {replaced_count} 行全角标点为半角标点")
+
+        return '\n'.join(fixed_lines)
 
     def _validate_and_fix_syntax(self, code: str, module_name: str) -> str:
         """
@@ -1639,3 +1734,496 @@ def test_basic():
         except Exception as e:
             self.logger.warning(f"自动修正失败: {e}")
             return test_code  # 返回原代码
+
+    def _extract_failed_test_details(self, pytest_output: str) -> List[Dict]:
+        """
+        从pytest输出中提取失败测试的详细信息（改进版）
+
+        支持解析:
+        - NameError
+        - AssertionError
+        - 其他常见错误类型
+
+        Args:
+            pytest_output: pytest执行输出
+
+        Returns:
+            失败测试详情列表 [
+                {
+                    'test_name': 'test_xxx',
+                    'error_type': 'NameError',
+                    'expected': '',
+                    'actual': '',
+                    'error_message': 'name \'input_strs\' is not defined',
+                    'line': 0
+                },
+                ...
+            ]
+        """
+        import re
+
+        failed_tests = []
+        lines = pytest_output.split('\n')
+
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+
+            # 匹配失败行：test_xxx.py::test_name FAILED
+            if ' FAILED' in line and '::' in line:
+                # 更宽松的正则，支持带下划线的测试名
+                match = re.search(r'::([a-zA-Z_]\w+)\s+FAILED', line)
+                if match:
+                    test_name = match.group(1)
+                    current_test = {
+                        'test_name': test_name,
+                        'error_type': '',
+                        'expected': '',
+                        'actual': '',
+                        'error_message': '',
+                        'line': 0
+                    }
+
+                    # 查找后续的错误详情（往后看最多20行）
+                    for j in range(i+1, min(i+20, len(lines))):
+                        error_line = lines[j]
+
+                        # 检测 NameError
+                        if 'NameError:' in error_line:
+                            current_test['error_type'] = 'NameError'
+                            # 提取完整错误信息
+                            error_match = re.search(r'NameError:\s*(.+)', error_line)
+                            if error_match:
+                                current_test['error_message'] = error_match.group(1).strip()
+                            else:
+                                current_test['error_message'] = error_line.strip()
+                            break
+
+                        # 检测 AssertionError
+                        if 'AssertionError' in error_line or ('assert' in error_line and '==' in error_line):
+                            current_test['error_type'] = 'AssertionError'
+
+                            # 提取 expected vs actual
+                            # 格式: "assert 0.0 == 20.0" 或 "E       AssertionError: assert 0.0 == 20.0"
+                            match_assert = re.search(r'assert\s+(.+?)\s+==\s+(.+?)(?:\s|$)', error_line)
+                            if match_assert:
+                                current_test['actual'] = match_assert.group(1).strip()
+                                current_test['expected'] = match_assert.group(2).strip()
+
+                            current_test['error_message'] = error_line.strip()
+                            break
+
+                        # 检测其他常见错误
+                        if any(err in error_line for err in ['AttributeError:', 'TypeError:', 'ValueError:', 'KeyError:']):
+                            error_type_match = re.search(r'(\w+Error):', error_line)
+                            if error_type_match:
+                                current_test['error_type'] = error_type_match.group(1)
+                                current_test['error_message'] = error_line.strip()
+                                break
+
+                    # 如果找到了错误信息，添加到结果列表
+                    if current_test['error_type']:
+                        failed_tests.append(current_test)
+                        self.logger.debug(f"提取失败测试: {test_name} - {current_test['error_type']}")
+
+            i += 1
+
+        if failed_tests:
+            self.logger.info(f"✓ 成功提取 {len(failed_tests)} 个失败测试的详情")
+        else:
+            self.logger.warning("未能提取到失败测试详情")
+
+        return failed_tests
+
+    def _extract_test_code_snippets(self, test_code: str, test_names: List[str]) -> str:
+        """
+        提取指定测试函数的代码片段
+
+        Args:
+            test_code: 完整测试代码
+            test_names: 需要提取的测试函数名列表
+
+        Returns:
+            提取的代码片段
+        """
+        snippets = []
+        lines = test_code.split('\n')
+
+        for test_name in test_names:
+            in_test = False
+            test_lines = []
+
+            for line in lines:
+                if f'def {test_name}' in line:
+                    in_test = True
+
+                if in_test:
+                    test_lines.append(line)
+
+                    # 检测函数结束 (下一个def或非缩进行)
+                    if line.strip() and not line.startswith((' ', '\t')) and len(test_lines) > 1:
+                        break
+
+            if test_lines:
+                snippets.append('\n'.join(test_lines))
+
+        return '\n\n'.join(snippets)
+
+    def _extract_json_from_response(self, response: str) -> dict:
+        """
+        从LLM响应中提取JSON
+
+        Args:
+            response: LLM响应文本
+
+        Returns:
+            解析的JSON字典，失败返回None
+        """
+        import json
+        import re
+
+        try:
+            return json.loads(response)
+        except json.JSONDecodeError:
+            # 提取JSON代码块
+            match = re.search(r'```json\n(.*?)\n```', response, re.DOTALL)
+            if match:
+                try:
+                    return json.loads(match.group(1))
+                except:
+                    pass
+
+            # 查找{}包裹的内容
+            start = response.find('{')
+            end = response.rfind('}') + 1
+            if start != -1 and end > start:
+                try:
+                    return json.loads(response[start:end])
+                except:
+                    pass
+
+        return None
+
+    def _analyze_failures_with_llm(
+        self,
+        state: TestGenerationState,
+        failed_tests: List[Dict]
+    ) -> Dict:
+        """
+        使用LLM分析失败原因
+
+        核心判断逻辑:
+        - 需求说X, 代码实现了Y → 代码问题
+        - 需求说X, 代码正确实现了X, 但测试期望了Z → 测试问题
+
+        Args:
+            state: 当前状态
+            failed_tests: 失败测试详情列表
+
+        Returns:
+            {
+                'code_bugs': [{'test': '...', 'reason': '...', 'code_issue': '...'}],
+                'test_bugs': [{'test': '...', 'reason': '...', 'fix': '...'}]
+            }
+        """
+        # 构建失败详情字符串
+        failures_str = '\n\n'.join([
+            f"测试: {f['test_name']}\n"
+            f"错误: 期望{f.get('expected', '?')}, 实际{f.get('actual', '?')}"
+            for f in failed_tests
+        ])
+
+        # 提取相关测试代码
+        test_code_snippets = self._extract_test_code_snippets(
+            state.test_code,
+            [f['test_name'] for f in failed_tests]
+        )
+
+        # 判断是否有原始需求
+        has_requirements = bool(state.original_requirements and state.original_requirements.strip())
+
+        # 根据是否有需求构建不同的分析指导
+        requirements_section = ""
+        analysis_guidance = ""
+
+        if has_requirements:
+            requirements_section = f"""## 原始需求 (正确行为的唯一依据)
+{state.original_requirements}
+"""
+            analysis_guidance = """## 分析方法
+对每个失败测试, 严格按照需求判断:
+
+1. **代码问题**: 代码实现不符合需求
+   - 示例: 需求说">=99免运费", 但代码写了">99" (缺少等号)
+
+2. **测试脚本问题**: 测试理解错误, 代码实际是正确的
+   - 示例: 需求说"is_vip或total>=99免运费", 代码正确实现了or逻辑
+            但测试用total=100期望收费, 违反了>=99免费的规则
+   - 常见错误: 未理解短路逻辑、未看到前置条件、计算错误"""
+        else:
+            requirements_section = """## ⚠️ 注意：无原始需求
+没有提供原始需求，需要基于代码逻辑本身来判断。
+"""
+            analysis_guidance = """## 分析方法（无需求场景）
+
+**判断依据**：
+由于没有原始需求，需要查看源代码实现逻辑来判断：
+
+1. **代码问题**：实际输出明显错误（崩溃、异常、逻辑矛盾）
+   - 示例：代码抛出未处理的异常
+   - 示例：代码返回None但应该返回列表
+   - 示例：代码出现明显的逻辑错误（如除零）
+
+2. **测试脚本问题**：代码实际输出是合理的（基于代码逻辑），但测试期望值错误
+   - 示例：对于AssertionError，重点分析：
+     * 测试的期望值是否合理？是基于什么假设？
+     * 代码的实际输出是否符合代码逻辑？
+     * 两者谁更合理？优先相信代码实现
+
+**特别提示**：
+- 对于字符串处理、排序、分组等逻辑：优先相信代码实现
+- 测试的期望值可能是错误的猜测或理解错误
+- 如果实际输出符合代码逻辑且无明显错误，通常是测试问题"""
+
+        prompt = f"""分析测试失败原因, 判断是代码问题还是测试脚本问题。
+
+{requirements_section}
+
+## 源代码
+{state.source_code}
+
+## 失败的测试
+{test_code_snippets}
+
+## 失败详情
+{failures_str}
+
+{analysis_guidance}
+
+## 输出格式 (JSON)
+{{
+  "code_bugs": [
+    {{
+      "test": "test_name",
+      "reason": "具体原因",
+      "code_issue": "代码第X行的问题"
+    }}
+  ],
+  "test_bugs": [
+    {{
+      "test": "test_name",
+      "reason": "测试的理解错误",
+      "fix": "应该如何修正测试"
+    }}
+  ]
+}}
+
+开始分析:
+"""
+
+        try:
+            response = self._call_llm(prompt, temperature=0.3, max_tokens=2000)
+            result = self._extract_json_from_response(response)
+
+            if result:
+                self.logger.info(
+                    f"LLM分析完成: {len(result.get('code_bugs', []))}个代码问题, "
+                    f"{len(result.get('test_bugs', []))}个测试问题"
+                )
+                return result
+            else:
+                self.logger.warning("LLM未返回有效JSON, 使用默认分类")
+                return {
+                    'code_bugs': [],
+                    'test_bugs': [
+                        {
+                            'test': f['test_name'],
+                            'reason': 'LLM分析失败',
+                            'fix': '请人工检查'
+                        }
+                        for f in failed_tests
+                    ]
+                }
+
+        except Exception as e:
+            self.logger.error(f"LLM分析失败: {e}")
+            return {
+                'code_bugs': [],
+                'test_bugs': [
+                    {
+                        'test': f['test_name'],
+                        'reason': f'分析异常: {e}',
+                        'fix': '请人工检查'
+                    }
+                    for f in failed_tests
+                ]
+            }
+
+    def _analyze_test_failures(self, state: TestGenerationState) -> Dict:
+        """
+        智能分析测试失败原因, 分类为代码问题或测试脚本问题
+
+        Args:
+            state: 当前状态
+
+        Returns:
+            {
+                'code_bugs': [{'test': '...', 'reason': '...', 'code_issue': '...'}],
+                'test_bugs': [{'test': '...', 'reason': '...', 'fix': '...'}]
+            }
+        """
+        if not state.pytest_output or not state.quality_metrics:
+            return {'code_bugs': [], 'test_bugs': []}
+
+        if state.quality_metrics.failed_tests == 0:
+            return {'code_bugs': [], 'test_bugs': []}
+
+        # 提取失败信息
+        failed_tests = self._extract_failed_test_details(state.pytest_output)
+
+        if not failed_tests:
+            self.logger.warning("无法解析失败测试详情")
+            return {'code_bugs': [], 'test_bugs': []}
+
+        # 如果有原始需求, 使用LLM判断
+        if state.original_requirements and state.original_requirements.strip():
+            self.logger.info(f"使用LLM分析{len(failed_tests)}个失败测试的原因")
+            return self._analyze_failures_with_llm(state, failed_tests)
+        else:
+            # 无需求时, 默认归为测试问题
+            self.logger.warning(
+                "未提供原始需求, 无法判断代码正确性, "
+                f"将{len(failed_tests)}个失败默认归为测试脚本问题"
+            )
+            return {
+                'code_bugs': [],
+                'test_bugs': [
+                    {
+                        'test': f['test_name'],
+                        'reason': '无法判断是否代码问题 (缺少需求文档)',
+                        'fix': '建议提供原始需求以准确分析'
+                    }
+                    for f in failed_tests
+                ]
+            }
+
+    def _build_gap_filling_prompt_v2(
+        self,
+        state: TestGenerationState,
+        failure_analysis: Dict
+    ) -> str:
+        """
+        构建增强的补充测试prompt (包含失败反馈)
+
+        Args:
+            state: 当前状态
+            failure_analysis: 失败分析结果
+
+        Returns:
+            prompt字符串
+        """
+        gaps = state.coverage_gaps
+        current_coverage = state.get_current_coverage()
+        analysis = state.code_analysis
+
+        # 失败反馈部分
+        failure_feedback = ""
+        if failure_analysis['test_bugs']:
+            failure_feedback = "## ⚠️ 上一轮测试脚本错误 (必须修复!)\n\n"
+            for bug in failure_analysis['test_bugs']:
+                failure_feedback += f"**{bug['test']}**:\n"
+                failure_feedback += f"- 错误原因: {bug['reason']}\n"
+                failure_feedback += f"- 修复方法: {bug['fix']}\n\n"
+
+            failure_feedback += "请生成修复后的测试替换这些错误的测试。\n\n"
+
+        if failure_analysis['code_bugs']:
+            failure_feedback += "## 💡 代码问题提示\n\n"
+            failure_feedback += "以下失败可能是代码实现问题, 测试预期可能是正确的:\n\n"
+            for bug in failure_analysis['code_bugs']:
+                failure_feedback += f"- {bug['test']}: {bug['reason']}\n"
+            failure_feedback += "\n"
+
+        # 未测试函数部分（最高优先级）
+        untested_section = ""
+        if gaps and gaps.uncovered_functions:
+            untested_section = "## ⚠️ 优先：未测试的函数\n\n"
+            untested_section += "以下函数完全未被测试，需要**立即生成测试**：\n\n"
+
+            # 获取每个未测试函数的详细信息
+            for func_name in gaps.uncovered_functions:
+                # 从code_analysis中查找函数详情
+                func_info = None
+                if analysis and hasattr(analysis, 'functions'):
+                    func_info = next((f for f in analysis.functions if f.get('name') == func_name), None)
+
+                if func_info:
+                    args_str = ', '.join(func_info.get('args', []))
+                    untested_section += f"### {func_name}({args_str})\n"
+
+                    # 添加位置信息
+                    start_line = func_info.get('lineno', '?')
+                    end_line = func_info.get('end_lineno', '?')
+                    untested_section += f"- 位置：第{start_line}-{end_line}行\n"
+
+                    # 添加文档字符串
+                    if func_info.get('docstring'):
+                        docstring = func_info['docstring'][:150]
+                        untested_section += f"- 功能：{docstring}\n"
+
+                    # 明确要求
+                    untested_section += f"- **请生成至少3个测试用例**\n\n"
+                else:
+                    # 如果没有找到详细信息，至少列出函数名
+                    untested_section += f"### {func_name}\n"
+                    untested_section += f"- **请生成测试用例**\n\n"
+
+        # 覆盖率缺口部分（只有在没有未测试函数时才关注细节覆盖）
+        coverage_section = ""
+        if gaps and gaps.uncovered_lines and not gaps.uncovered_functions:
+            uncovered_str = ', '.join(map(str, gaps.uncovered_lines[:8]))
+            coverage_section = f"""## 覆盖率缺口
+
+当前覆盖率: {current_coverage:.1f}%
+目标覆盖率: {state.target_coverage}%
+未覆盖行: {uncovered_str}
+
+请生成新测试覆盖这些未覆盖的行。
+"""
+
+        # 已有测试信息
+        existing_tests_info = self._extract_existing_test_names(state.test_code)
+
+        # 完整prompt
+        prompt = f"""生成补充测试。
+
+{failure_feedback}
+{untested_section}
+{coverage_section}
+
+## 生成要求
+
+**优先级排序：**
+1. **优先级1**：为未测试的函数生成测试（如果有）
+2. **优先级2**：修复存在问题的测试（如果有）
+3. **优先级3**：补充覆盖率缺口（如果有）
+
+## 已有测试函数
+{existing_tests_info}
+
+## 源代码
+{state.source_code}
+
+立即生成:
+"""
+
+        return prompt
+
+    def _extract_existing_test_names(self, test_code: str) -> str:
+        """提取已有测试函数名"""
+        import re
+        matches = re.findall(r'def (test_\w+)\(', test_code)
+        if matches:
+            return ', '.join(matches)
+        return "无"
+
