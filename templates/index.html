@@ -1089,7 +1089,7 @@
                         statusMessage.innerHTML = `<span style="color: #4CAF50;">✓</span> Generation complete! ${data.test_count} tests generated, final coverage: ${data.final_coverage.toFixed(1)}%`;
                         completeEventReceived = true;
 
-                        // 设置超时：如果3秒内没有收到final_result，刷新页面以获取结果
+                        // 设置超时：如果15秒内没有收到final_result，刷新页面以获取结果
                         completeEventTimeout = setTimeout(() => {
                             if (!resultDisplayed) {
                                 console.log('Timeout waiting for final_result, reloading to fetch results...');
@@ -1097,7 +1097,7 @@
                                 // 刷新页面来获取已生成的结果
                                 window.location.reload();
                             }
-                        }, 3000);
+                        }, 15000);
                         break;
 
                     case 'final_result':
