@@ -521,7 +521,16 @@ skip_covered = false
                                 total_branches = int(parts[3])
                                 partial_branches = int(parts[4])
 
-                                # 计算行覆盖率：(Stmts - Miss) / Stmts * 100
+                                # 从 Cover 列提取总覆盖率（这是 pytest-cov 计算的综合覆盖率）
+                                total_coverage = 0.0
+                                for part in parts[5:]:  # Cover 列在索引5之后
+                                    if '%' in part:
+                                        cover_str = part.rstrip('%')
+                                        total_coverage = float(cover_str)
+                                        app.logger.info(f"从 Cover 列提取总覆盖率: {total_coverage}%")
+                                        break
+
+                                # 计算行覆盖率（仅用于显示）：(Stmts - Miss) / Stmts * 100
                                 if total_stmts > 0:
                                     line_coverage = ((total_stmts - missed_stmts) / total_stmts) * 100.0
                                     app.logger.info(f"行覆盖率计算: ({total_stmts} - {missed_stmts}) / {total_stmts} = {line_coverage:.1f}%")
@@ -529,7 +538,7 @@ skip_covered = false
                                     line_coverage = 0.0
                                     app.logger.info("代码中没有语句，行覆盖率设为0%")
 
-                                # 计算分支覆盖率：(Branch - BrPart) / Branch * 100
+                                # 计算分支覆盖率（仅用于显示）：(Branch - BrPart) / Branch * 100
                                 # BrPart=部分覆盖的分支数，Branch-BrPart=完全覆盖的分支数
                                 if total_stmts > 0 and missed_stmts == total_stmts:
                                     # 如果所有语句都未执行，分支覆盖率也应该是0%
@@ -553,16 +562,25 @@ skip_covered = false
                                 total_stmts = int(parts[1])
                                 missed_stmts = int(parts[2])
 
-                                # 计算行覆盖率：(Stmts - Miss) / Stmts * 100
+                                # 从 Cover 列提取总覆盖率
+                                total_coverage = 0.0
+                                for part in parts[3:]:  # 简化格式中 Cover 列在索引3之后
+                                    if '%' in part:
+                                        cover_str = part.rstrip('%')
+                                        total_coverage = float(cover_str)
+                                        break
+
+                                # 计算行覆盖率（仅用于显示）：(Stmts - Miss) / Stmts * 100
                                 if total_stmts > 0:
                                     line_coverage = ((total_stmts - missed_stmts) / total_stmts) * 100.0
                                 else:
                                     line_coverage = 0.0
 
                                 branch_coverage = 100.0  # 没有分支列，认为100%
-                                app.logger.info(f"行覆盖率计算: ({total_stmts} - {missed_stmts}) / {total_stmts} = {line_coverage:.1f}%, 无分支信息")
+                                app.logger.info(f"从 Cover 列提取总覆盖率: {total_coverage}%, 行覆盖率: {line_coverage:.1f}%, 无分支信息")
                             except (ValueError, IndexError) as e:
                                 app.logger.warning(f"解析简化格式覆盖率失败: {e}, parts={parts}")
+                                total_coverage = 0.0
                                 line_coverage = 0
                                 branch_coverage = 100.0
                         break
@@ -674,10 +692,12 @@ skip_covered = false
             # 更新报告
             coverage_reports['function'] = function_coverage_results['report']
             coverage_reports['summary'] = {
+                'total_coverage': f"{total_coverage:.2f}%",  # pytest-cov 的总覆盖率（用于迭代判断）
                 'line_rate': f"{line_coverage:.2f}%",
                 'branch_rate': f"{branch_coverage:.2f}%",
                 'function_rate': f"{function_coverage_results['coverage_rate']:.2f}%"
             }
+            app.logger.info(f"Total coverage (from Cover column): {total_coverage}%")
             app.logger.info(f"Branch coverage: {branch_coverage}%")
             app.logger.info(f"Line coverage: {line_coverage}%")
             app.logger.info(f"Function coverage: {function_coverage_results['coverage_rate']}%")
@@ -686,6 +706,7 @@ skip_covered = false
             app.logger.error(f"Error generating function coverage: {str(e)}\n{traceback.format_exc()}")
             coverage_reports['function'] = f"Error generating function coverage report: {str(e)}"
             coverage_reports['summary'] = {
+                'total_coverage': f"{total_coverage:.2f}%",
                 'line_rate': f"{line_coverage:.2f}%",
                 'branch_rate': f"{branch_coverage:.2f}%",
                 'function_rate': "0%"

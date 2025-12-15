@@ -98,23 +98,23 @@ class TestGenerationState:
 
     def get_current_coverage(self) -> float:
         """
-        获取当前覆盖率
+        获取当前总覆盖率（从 pytest-cov 的 Cover 列）
 
         Returns:
-            当前覆盖率百分比
+            当前总覆盖率百分比
         """
         if not self.coverage_report or 'summary' not in self.coverage_report:
             return 0.0
 
-        # 从summary中提取行覆盖率
-        line_rate = self.coverage_report['summary'].get('line_rate', '0%')
+        # 从summary中提取总覆盖率（pytest-cov 的 Cover 列，综合了行和分支覆盖）
+        total_coverage = self.coverage_report['summary'].get('total_coverage', '0%')
 
         # 移除百分号并转换为浮点数
-        if isinstance(line_rate, str):
-            line_rate = line_rate.rstrip('%')
+        if isinstance(total_coverage, str):
+            total_coverage = total_coverage.rstrip('%')
 
         try:
-            return float(line_rate)
+            return float(total_coverage)
         except (ValueError, TypeError):
             return 0.0
 
