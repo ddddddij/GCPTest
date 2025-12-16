@@ -190,7 +190,23 @@ class CodeCleaner:
         while result_lines and not result_lines[-1].strip():
             result_lines.pop()
 
-        normalized_code = '\n'.join(result_lines)
+        # 7. 新增：检查顶层测试函数定义的缩进
+        final_lines = []
+        for i, line in enumerate(result_lines):
+            stripped = line.lstrip()
+
+            # 检测以def test_开头的行（顶层测试函数）
+            if stripped.startswith('def test_'):
+                # 顶层测试函数不应该有缩进
+                if line != stripped:
+                    self.logger.warning(f"行{i+1}: 检测到顶层测试函数有缩进，已移除 -> {stripped[:50]}")
+                    final_lines.append(stripped)
+                else:
+                    final_lines.append(line)
+            else:
+                final_lines.append(line)
+
+        normalized_code = '\n'.join(final_lines)
 
         self.logger.debug(f"缩进规范化完成，处理了 {len(lines)} 行代码")
 

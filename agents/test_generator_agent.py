@@ -400,8 +400,15 @@ class TestGeneratorAgent(BaseAgent):
             # 自动修正常见错误
             additional_tests = self._auto_fix_common_errors(additional_tests, state)
 
-            # 智能合并代码
-            state.test_code = self._merge_test_code(state.test_code, additional_tests)
+            # 构建需要替换的测试函数集合
+            replacement_test_names = set()
+            if has_test_bugs:
+                replacement_test_names = {bug['test_name'] for bug in failure_analysis['test_bugs'] if 'test_name' in bug}
+                if replacement_test_names:
+                    self.logger.info(f"标记 {len(replacement_test_names)} 个测试函数需要替换: {replacement_test_names}")
+
+            # 智能合并代码（支持替换失败的测试）
+            state.test_code = self._merge_test_code(state.test_code, additional_tests, replacement_test_names)
 
             # 统计新增的测试函数
             new_test_count = additional_tests.count('def test_')
@@ -488,6 +495,49 @@ class TestGeneratorAgent(BaseAgent):
 
         return functions_section
 
+    def _build_classes_section(self, analysis: 'CodeAnalysis') -> str:
+        """
+        构建类的详细信息section
+
+        类似_build_functions_section()，为每个类提供：
+        - 类名
+        - 构造函数参数
+        - 所有方法的签名
+        - 方法的文档字符串
+
+        Args:
+            analysis: 代码分析结果
+
+        Returns:
+            格式化的类详情字符串
+        """
+        if not analysis.classes:
+            return "  无类定义"
+
+        lines = []
+        for cls_info in analysis.classes[:self.Config.MAX_CLASSES_IN_PROMPT]:
+            lines.append(f"\n类: {cls_info['name']}")
+            lines.append(f"  位置: 第{cls_info.get('line_start', 'N/A')}-{cls_info.get('line_end', 'N/A')}行")
+
+            # 添加方法列表
+            if cls_info.get('methods'):
+                lines.append("  方法:")
+                for method in cls_info['methods'][:10]:  # 限制每个类最多10个方法
+                    params_list = method.get('params', [])
+                    # 过滤掉self参数
+                    params_filtered = [p for p in params_list if p != 'self']
+                    params = ', '.join(params_filtered)
+                    lines.append(f"    - {method['name']}({params})")
+                    if method.get('docstring'):
+                        doc = method['docstring'][:100]  # 截断到100字符
+                        lines.append(f"      描述: {doc}")
+            else:
+                lines.append("  方法: 无public方法")
+
+            lines.append(f"  **要求: 为此类的所有方法生成测试，确保覆盖所有public方法**")
+
+        return '\n'.join(lines)
+
     def _build_initial_prompt(self, state: TestGenerationState) -> str:
         """
         构建初始测试Prompt（优先基于原始需求）
@@ -510,13 +560,13 @@ class TestGeneratorAgent(BaseAgent):
         # 根据是否有原始需求选择不同的prompt策略
         if self._has_requirements(state):
             self.logger.info("使用基于需求的测试生成策略（优先保证正确性）")
-            return self._build_requirements_based_prompt(state, source_code_snippet, functions_list, classes_list)
+            return self._build_requirements_based_prompt(state, source_code_snippet, functions_list, analysis)
         else:
             self.logger.warning("未提供原始需求，使用基于代码的测试生成策略（可能无法发现逻辑错误）")
-            return self._build_code_based_prompt(state, source_code_snippet, functions_list, classes_list)
+            return self._build_code_based_prompt(state, source_code_snippet, functions_list, analysis)
 
     def _build_requirements_based_prompt(self, state: TestGenerationState, source_code_snippet: str,
-                                        functions_list: List[str], classes_list: List[str]) -> str:
+                                        functions_list: List[str], analysis: 'CodeAnalysis') -> str:
         """
         基于原始需求生成测试的Prompt（保证正确性 + 覆盖率）
 
@@ -524,33 +574,274 @@ class TestGeneratorAgent(BaseAgent):
             state: 当前状态
             source_code_snippet: 代码片段
             functions_list: 函数列表
-            classes_list: 类列表
+            analysis: 代码分析结果
 
         Returns:
             Prompt字符串
         """
-        analysis = state.code_analysis
-
         # 从需求中提取明确的值和规则
         requirements_values = self._extract_requirements_values(state.original_requirements)
 
         # 构建需要测试的函数详情
         functions_section = self._build_functions_section(analysis)
 
-        # 加载并填充模板
-        template = self._load_prompt_template('initial_requirements_based')
+        # 构建类的详细信息（包含方法）
+        classes_section = self._build_classes_section(analysis)
 
-        prompt = template.format(
-            original_requirements=state.original_requirements,
-            requirements_values=requirements_values,
-            functions_section=functions_section,
-            module_name=state.module_name,
-            functions_count=len(functions_list),
-            classes_list=', '.join(classes_list) if classes_list else '无',
-            branches_count=len(analysis.branches),
-            source_code_snippet=source_code_snippet
-        )
+        prompt = f"""生成pytest测试代码。基于需求生成断言，确保高覆盖率。
 
+## 原始需求（断言的唯一依据）
+
+{state.original_requirements}
+
+{requirements_values}
+{functions_section}
+{classes_section}
+
+## 代码信息
+- 模块: {state.module_name}
+- 函数总数: {len(functions_list)}
+- 类总数: {len(analysis.classes) if analysis.classes else 0}
+- 分支数: {len(analysis.branches)}
+
+```python
+{source_code_snippet}
+```
+
+## 测试生成规则（必须严格遵守！）
+
+### 关键：仔细阅读源代码
+**在生成任何测试前，必须先分析源代码找出：**
+
+1. **必需字段**：
+   - 查找代码中的字段检查，如：
+     * `for field in ['a', 'b', 'c']` → 说明a, b, c都是必需字段
+     * `if 'key' not in data` → 说明key是必需字段
+   - **所有测试的基础数据必须包含所有必需字段！**
+   - 只有测试"缺少字段"时才故意省略某个字段
+
+   示例：如果代码中有 `for field in ['order_id', 'items', 'customer_id']`
+   → 所有测试必须包含这3个字段：`{{'order_id': '...', 'items': [...], 'customer_id': '...'}}`
+
+2. **数值边界**：
+   - 查找数值比较，如：
+     * `if value >= 99` → 边界是99
+     * 测试运费/折扣/其他逻辑时，要用触发该逻辑的值（<99或>=99）
+     * 注意计算顺序：如果先打折再判断，要用折扣后的值
+
+   示例：如果代码中有 `if is_vip or total >= 99: return 0.0`
+   → 测试非0运费：is_vip=False **且** total<99（如50、80、98）
+
+3. **特殊值集合**：
+   - 查找 in 操作，如：
+     * `if code in {{'A': 0.1, 'B': 0.2}}` → 'A'和'B'是有效值
+     * `if province in ['X', 'Y']` → 'X'和'Y'是特殊省份
+
+   示例：如果代码中有 `discounts = {{'SAVE10': 0.1, 'SAVE20': 0.2}}`
+   → 测试有效折扣：'SAVE10' 或 'SAVE20'
+   → 测试无效折扣：'INVALID'（不在字典中）
+
+4. **验证顺序**：
+   - 代码通常按顺序验证：先检查字段存在 → 再检查字段值
+   - 如果要测试后面的逻辑，必须先通过前面的验证
+
+   示例：如果代码先检查 `if 'items' not in data`，再检查 `if not data['items']`
+   → 测试"缺少items字段"：`{{'order_id': '...'}}`（不包含items）
+   → 测试"items为空"：`{{'order_id': '...', 'items': []}}`（包含items但为空）
+
+### 规则1：断言值必须来自需求
+**只测试需求中明确提到的功能和值，不要自己推测或添加需求外的内容！**
+
+✅ 正确示例：
+- 需求说"SAVE10折扣10%(×0.9)，100元→90元"
+- 测试：assert apply_discount(100, 'SAVE10') == 90.0
+
+❌ 错误示例：
+- 需求只说SAVE10和SAVE20
+- 测试却包含：assert apply_discount(100, 'SAVE30') == 70.0  # SAVE30不在需求中！
+
+### 规则2：计算必须正确（极其重要！）
+**必须根据测试数据逐步计算，绝不假设或猜测中间值！**
+
+✅ 正确做法：
+```python
+# 示例：data = [{{'price': a, 'quantity': b}}, {{'price': c, 'quantity': d}}]
+# 步骤1：a × b = result1
+# 步骤2：c × d = result2
+# 步骤3：result1 + result2 = total
+# 步骤4（如有处理）：total × rate = final_result
+# 每一步都要验证计算正确
+assert function(data) == final_result  # 基于逐步计算的准确值
+```
+
+❌ 致命错误（必须避免！）：
+- **假设中间结果**：不看输入数据具体值，凭感觉猜测结果
+- **跳过计算步骤**：直接写期望值而不验证来源
+- **忽视数据类型**：整数、浮点数、字符串混淆
+
+### 规则2.1：理解条件优先级和短路逻辑
+**多个条件组合时，要理解执行顺序。优先条件满足时，后续条件不会执行（短路）。**
+
+通用原则：
+```python
+# 条件判断顺序很重要
+if condition_A or condition_B:
+    # 如果A为True，B不会被检查
+    return result_1
+elif condition_C:
+    return result_2
+else:
+    return result_3
+```
+
+✅ 正确的测试思路：
+1. **识别条件优先级**：哪个条件先判断？
+2. **理解短路行为**：前面的条件为True时，后面的条件不执行
+3. **构造测试场景**：
+   - 测试第一个条件为True → 验证返回result_1（不管后续条件）
+   - 测试第一个条件为False，第二个为True → 验证返回result_2
+   - 测试所有条件为False → 验证返回result_3
+
+❌ 常见错误：
+- **忽略短路逻辑**：假设所有条件都会被检查
+- **混淆条件顺序**：以为条件B总是影响结果，但实际上A为True时B根本不执行
+
+### 规则3：覆盖所有分支
+查看代码，确保每个if-else都有测试：
+- 条件为True的测试
+- 条件为False的测试
+- 边界值测试（如>=N：测试N-1, N, N+1）
+
+必须覆盖的典型分支：
+1. **字段验证（两层检查模式）**：
+   很多代码先检查字段存在，再检查值有效
+
+   - **第1层-字段存在性**：`if 'key' not in data`
+     → 测试：`data = {{}}`（不包含key）→ 触发"缺少字段"
+
+   - **第2层-字段值有效性**：`if not data['key']` 或 `if data['key'] == ''`
+     → 测试：`data = {{'key': ''}}`（包含key但为空/None/[]）→ 触发"值无效"
+
+   **关键**：这是两个不同条件，需要不同的测试数据！
+
+2. **数值边界**：
+   - 对于条件 `if value >= threshold`：
+     - 测试 value < threshold（触发else）
+     - 测试 value == threshold（触发if）
+     - 测试 value > threshold（触发if）
+   - 注意计算顺序：如果有预处理（如折扣），要用处理后的值判断
+
+3. **容器成员检查**：
+   - `if key in dict`：测试key存在和不存在两种情况
+   - `if item in list`：测试item在列表中和不在列表中
+
+4. **逻辑运算**：
+   - `if A or B`：测试A为真、B为真、都为假
+   - `if A and B`：测试都为真、A假、B假
+
+### 规则4：正确处理返回类型
+
+**元组返回**：
+```python
+# ✓ 正确：访问元组元素
+result = function()
+assert result[0] == expected_first
+assert result[1] == expected_second
+
+# ✓ 正确：解包
+first, second = function()
+assert first == expected_first
+
+# ✗ 错误：直接判断真假（元组总是truthy）
+assert not function()  # 即使返回(False, "error")也会失败！
+```
+
+**字典返回**：
+```python
+result = function()
+assert result['key'] == expected_value
+```
+
+**布尔/值返回**：
+```python
+assert function() == expected_value
+assert function() is True/False
+```
+
+### 规则5：不要构造无效的异常测试
+
+**错误做法**：
+```python
+# ✗ 在测试函数内raise异常无法测试被测代码的异常处理
+def test_exception():
+    try:
+        raise Exception("test")
+    except Exception as e:
+        result = function(data)  # 这不会捕获内部异常
+```
+
+**正确做法**：
+```python
+# ✓ 构造会导致函数内部产生异常的输入
+def test_exception():
+    invalid_data = None  # 或其他会触发异常的数据
+    result = function(invalid_data)
+    assert 'error' in result  # 验证异常被正确处理
+```
+
+### 规则6：测试数据构造的逻辑正确性
+
+**关键原则：直接构造目标状态的数据，不要通过操作不存在的数据来构造**
+
+❌ 常见错误：
+```python
+# 错误：尝试从不包含某字段的字典中删除该字段
+data = {{'field_a': 'value1', 'field_b': [...]}}  # 本来就没有field_c
+data.pop('field_c')  # KeyError！不能pop不存在的键
+```
+
+✅ 正确做法：
+```python
+# 正确：直接构造缺少目标字段的字典
+data = {{'field_a': 'value1', 'field_b': [...]}}  # 直接不包含field_c
+result = validate(data)
+assert result[0] == False  # 或根据返回类型判断
+```
+
+**区分"字段缺失"和"字段值无效"：**
+```python
+# 场景1：测试字段完全缺失
+data = {{'field_a': 'value'}}  # 不包含field_b
+# 可能触发："缺少字段"错误
+
+# 场景2：测试字段存在但值无效
+data = {{'field_a': 'value', 'field_b': ''}}  # 包含field_b但为空字符串
+# 可能触发："字段值无效"错误
+
+# 这是两种不同的验证层次，需要分别测试
+```
+
+## 输出格式要求
+
+**⚠️ 绝对禁止使用中文标点符号在代码中！**
+- ❌ 禁止：、。，！？；：""''（）【】
+- ✓ 只用：. , ! ? ; : "" '' () []
+
+**代码格式：**
+```python
+import pytest
+from {state.module_name} import *
+
+def test_function_description():
+    '''Brief description in Chinese is OK in docstring'''
+    # Prepare test data
+    # Call function
+    # Assert based on requirements
+    assert result == expected
+```
+
+立即生成测试（只测试需求中的内容，确保计算正确，覆盖所有分支）：
+"""
         return prompt
 
     def _extract_requirements_values(self, requirements: str) -> str:
@@ -579,31 +870,118 @@ class TestGeneratorAgent(BaseAgent):
         return ""
 
     def _build_code_based_prompt(self, state: TestGenerationState, source_code_snippet: str,
-                                 functions_list: List[str], classes_list: List[str]) -> str:
+                                 functions_list: List[str], analysis: 'CodeAnalysis') -> str:
         """
         基于代码逻辑生成测试的Prompt（后备方案）
 
         当没有原始需求时使用，主要关注覆盖率
-        """
-        analysis = state.code_analysis
 
+        Args:
+            state: 当前状态
+            source_code_snippet: 代码片段
+            functions_list: 函数列表
+            analysis: 代码分析结果
+
+        Returns:
+            Prompt字符串
+        """
         # 构建需要测试的函数详情
         functions_section = self._build_functions_section(analysis)
 
-        # 加载并填充模板
-        template = self._load_prompt_template('initial_code_based')
+        # 构建类的详细信息（包含方法）
+        classes_section = self._build_classes_section(analysis)
 
-        prompt = template.format(
-            functions_section=functions_section,
-            module_name=state.module_name,
-            functions_count=len(functions_list),
-            classes_list=', '.join(classes_list) if classes_list else '无',
-            branches_count=len(analysis.branches),
-            edge_cases_list=', '.join(analysis.edge_cases[:self.Config.MAX_EDGE_CASES_DISPLAY]),
-            exceptions_list=', '.join(analysis.exceptions[:self.Config.MAX_EXCEPTIONS_DISPLAY]),
-            source_code_snippet=source_code_snippet
-        )
+        prompt = f"""生成pytest测试代码。
 
+⚠️ **重要提示**：未提供原始业务需求，将基于代码逻辑推理生成测试。
+这种模式下生成的测试主要用于回归测试，可能无法发现业务逻辑错误。
+建议用户提供原始需求以提高测试质量。
+
+{functions_section}
+{classes_section}
+
+## 代码信息
+- 模块: {state.module_name}
+- 函数总数: {len(functions_list)}
+- 类总数: {len(analysis.classes) if analysis.classes else 0}
+- 分支数: {len(analysis.branches)}
+- 边界条件: {', '.join(analysis.edge_cases[:self.Config.MAX_EDGE_CASES_DISPLAY])}
+- 异常: {', '.join(analysis.exceptions[:self.Config.MAX_EXCEPTIONS_DISPLAY])}
+
+## 源代码
+```python
+{source_code_snippet}
+```
+
+## 关键要求（非常重要！）
+
+### 1. 分支覆盖要点
+- **数值比较边界**：对于 `if total >= 99`，测试total=98（不满足）和total=99/100（满足）
+- **字典键检查**：区分"键不存在"、"键存在但值为None"、"键存在但值为空容器"
+  * 示例：`items`键缺失 vs `{{'items': None}}` vs `{{'items': []}}`
+- **else分支**：确保if-else的两个分支都测试到
+  * 示例：折扣码在字典中 vs 折扣码不在字典中（无效码）
+
+### 2. 必需字段验证（关键！避免常见错误）
+
+**理解验证层次：**
+代码通常有两层验证：
+1. 第一层：检查字段是否存在（`if 'items' not in data`）
+2. 第二层：检查字段值是否有效（`if not data['items']` 或 `if len(data['items']) == 0`）
+
+**测试设计原则：**
+- **测试"字段缺失"**：专门的测试用例，测试第一层验证
+  - 示例：`data = {{'order_id': '123', 'customer_id': '456'}}`（不包含items）
+  - 期望：返回 "缺少字段: items" 或类似错误
+
+- **测试"字段值无效"**：必须包含所有必需字段，只是值为空/None/[]
+  - 示例：`data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（包含items但为空）
+  - 期望：返回 "无商品" 或类似业务错误
+
+**常见错误（必须避免！）：**
+❌ 错误：想测试"无商品"错误，但缺少items字段
+   → `data = {{'order_id': '123', 'customer_id': '456'}}`（缺少items）
+   → 实际会在第一层验证失败，返回"缺少字段"而不是"无商品"
+
+✓ 正确：想测试"无商品"错误，应该包含items但值为空
+   → `data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（items存在但为空）
+   → 会通过第一层验证，在第二层返回"无商品"错误
+
+**测试顺序建议：**
+1. 先测试字段缺失（每个必需字段一个测试）
+2. 再测试字段值无效（空值、None、空列表等）
+3. 最后测试正常业务逻辑
+
+### 3. 条件优先级
+- 注意代码中条件的执行顺序
+- 示例：`if is_vip or total >= 99` - 两个条件都要分别测试
+
+## 输出格式要求（极其重要！）
+
+**代码格式规范：**
+1. **缩进**: 使用4个空格缩进（不要使用Tab）
+2. **顶层代码**: import语句和函数定义必须从行首开始（0缩进）
+3. **函数体**: 函数内代码缩进4个空格
+4. **嵌套代码**: 每层嵌套增加4个空格
+5. **不要添加额外的整体缩进**: 确保所有代码可以直接作为Python文件运行
+
+**必需内容：**
+- import pytest
+- from {state.module_name} import 需要的类/函数
+- 测试函数 (def test_xxx)
+
+**示例格式：**
+```python
+import pytest
+from {state.module_name} import calculate
+
+def test_calculate_positive():
+    result = calculate(5)
+    assert result == 10
+```
+
+立即生成符合格式规范的测试代码：
+"""
         return prompt
 
     def _build_gap_filling_prompt(self, state: TestGenerationState, failed_test_feedback: str = "") -> str:
@@ -929,17 +1307,21 @@ def test_cover_line_X():
         """委托到CodeCleaner（已重构）"""
         return self.code_cleaner.clean_generated_code(response, module_name)
 
-    def _merge_test_code(self, existing: str, additional: str) -> str:
+    def _merge_test_code(self, existing: str, additional: str, replacement_tests: set = None) -> str:
         """
         合并测试代码，避免重复导入和重复测试
 
         Args:
             existing: 现有测试代码
             additional: 补充测试代码
+            replacement_tests: 需要替换的测试函数名集合（用于修复失败测试）
 
         Returns:
             合并后的代码
         """
+        if replacement_tests is None:
+            replacement_tests = set()
+
         existing_lines = existing.split('\n')
         additional_lines = additional.split('\n')
 
@@ -1002,11 +1384,19 @@ def test_cover_line_X():
                 # 提取测试函数名
                 test_name = stripped.split('(')[0].replace('def ', '')
 
-                # 检查是否重复
+                # 检查是否重复或需要替换
                 if test_name in existing_test_names:
-                    self.logger.debug(f"跳过重复的测试函数: {test_name}")
-                    in_test = False  # 标记为跳过
-                    current_test_name = None
+                    # 检查是否是修复模式（需要替换失败测试）
+                    if test_name in replacement_tests:
+                        self.logger.info(f"替换失败测试函数: {test_name}")
+                        in_test = True
+                        current_test_name = test_name
+                        current_func = [line]
+                        # 不添加到existing_test_names，因为它会在合并时被删除
+                    else:
+                        self.logger.debug(f"跳过重复的测试函数: {test_name}")
+                        in_test = False  # 标记为跳过
+                        current_test_name = None
                 else:
                     in_test = True
                     current_test_name = test_name
@@ -1043,8 +1433,39 @@ def test_cover_line_X():
         if new_fixtures:
             result_lines.extend(new_fixtures)
 
-        # 3. 添加现有测试
-        result_lines.extend(existing_lines[existing_tests_start:])
+        # 3. 添加现有测试（过滤掉需要替换的）
+        if replacement_tests:
+            self.logger.info(f"过滤掉 {len(replacement_tests)} 个需要替换的测试函数")
+            filtered_tests = []
+            in_replacement_func = False
+            for line in existing_lines[existing_tests_start:]:
+                stripped = line.strip()
+                # 检测是否进入需要替换的测试函数
+                if stripped.startswith('def test_'):
+                    test_name = stripped.split('(')[0].replace('def ', '')
+                    if test_name in replacement_tests:
+                        in_replacement_func = True
+                        self.logger.debug(f"跳过需要替换的测试: {test_name}")
+                        continue
+                    else:
+                        in_replacement_func = False
+
+                # 如果不在替换函数中，添加这一行
+                if not in_replacement_func:
+                    filtered_tests.append(line)
+                # 如果在替换函数中，检测是否到达函数结尾
+                elif stripped and not stripped.startswith((' ', '\t', '#')):
+                    in_replacement_func = False
+                    # 这一行可能是下一个函数的开始，需要添加
+                    if stripped.startswith('def '):
+                        test_name = stripped.split('(')[0].replace('def ', '')
+                        if test_name not in replacement_tests:
+                            filtered_tests.append(line)
+                            in_replacement_func = False
+
+            result_lines.extend(filtered_tests)
+        else:
+            result_lines.extend(existing_lines[existing_tests_start:])
 
         # 4. 添加补充测试
         if new_tests:
@@ -1659,6 +2080,25 @@ def test_cover_line_X():
 {failures_str}
 
 {analysis_guidance}
+
+## 判断标准（必须严格遵守）
+
+### 代码问题的充分条件：
+1. 原始需求明确说明了行为X
+2. 源代码没有实现X或实现错误
+3. 示例：需求说"空栈pop抛出ValueError"，代码只是return
+
+### 测试问题的充分条件：
+1. 原始需求没有明确说明该行为
+2. 或测试期望与代码实际行为不符
+3. 示例：需求未说明空栈行为，测试却期望抛异常
+
+### 如果需求不明确：
+- **默认归类为测试问题**
+- 因为应该让测试适应代码，而非修改代码
+- 只有在需求明确指出代码错误时，才归类为代码问题
+
+**重要：如果拿不准，倾向于归类为test_bug，而非code_bug。**
 
 ## 输出格式 (JSON)
 {{

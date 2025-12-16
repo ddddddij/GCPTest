@@ -376,7 +376,7 @@ class AgenticTestGenerator:
         """
         return {
             'success': not bool(state.error_messages),
-            'iterations': state.iteration + 1,
+            'iterations': len(state.iteration_history),  # 修复: 使用历史记录长度，准确反映已完成的迭代次数
             'final_coverage': state.get_current_coverage(),
             'target_coverage': state.target_coverage,
             'is_complete': state.is_complete,

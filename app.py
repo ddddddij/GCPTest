@@ -576,27 +576,63 @@ skip_covered = false
                 
                 functions = {}
                 class FunctionVisitor(ast.NodeVisitor):
+                    def __init__(self):
+                        self.functions = {}
+                        self.current_class = None
+
+                    def visit_ClassDef(self, node):
+                        """访问类定义，记录类名并继续遍历"""
+                        old_class = self.current_class
+                        self.current_class = node.name
+                        self.generic_visit(node)  # 继续遍历类中的方法
+                        self.current_class = old_class
+
                     def visit_FunctionDef(self, node):
-                        # 获取函数体的实际起始行（跳过装饰器和函数定义行）
-                        body_start = min(stmt.lineno for stmt in node.body)
-                        body_end = max(stmt.end_lineno for stmt in node.body)
-                        
-                        # 检查函数体是否被覆盖
-                        body_lines = set(range(body_start, body_end + 1))
-                        required_lines = {line for line in body_lines 
-                                        if not isinstance(node.body[0], ast.Pass)}  # 排除只有pass的函数
-                        
-                        functions[node.name] = {
-                            'name': node.name,
-                            'start_line': node.lineno,
-                            'end_line': node.end_lineno,
-                            'body_start': body_start,
-                            'body_end': body_end,
-                            'covered': any(line in covered_lines for line in required_lines)
-                        }
-                
+                        """访问函数定义（包括类方法）"""
+                        self._process_function(node)
+                        self.generic_visit(node)  # 处理嵌套函数
+
+                    def visit_AsyncFunctionDef(self, node):
+                        """访问异步函数定义"""
+                        self._process_function(node)
+                        self.generic_visit(node)
+
+                    def _process_function(self, node):
+                        """处理函数或方法"""
+                        try:
+                            if not node.body:
+                                return
+
+                            # 获取函数体的实际起始行
+                            body_start = min(stmt.lineno for stmt in node.body if hasattr(stmt, 'lineno'))
+                            body_end = max(stmt.end_lineno for stmt in node.body if hasattr(stmt, 'end_lineno'))
+
+                            # 检查函数体是否被覆盖
+                            body_lines = set(range(body_start, body_end + 1))
+                            required_lines = {line for line in body_lines
+                                            if not isinstance(node.body[0], ast.Pass)}
+
+                            # 构建函数键名
+                            if self.current_class:
+                                func_key = f"{self.current_class}.{node.name}"
+                            else:
+                                func_key = node.name
+
+                            self.functions[func_key] = {
+                                'name': node.name,
+                                'class': self.current_class,
+                                'start_line': node.lineno,
+                                'end_line': node.end_lineno,
+                                'body_start': body_start,
+                                'body_end': body_end,
+                                'covered': any(line in covered_lines for line in required_lines)
+                            }
+                        except (AttributeError, ValueError) as e:
+                            app.logger.warning(f"处理函数 {node.name} 时出错: {e}")
+
                 visitor = FunctionVisitor()
                 visitor.visit(tree)
+                functions = visitor.functions  # 从visitor中获取结果
                 
                 # 生成报告
                 report_lines = ["Function Coverage Report:", "=" * 40]

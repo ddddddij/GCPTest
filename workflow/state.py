@@ -210,8 +210,8 @@ class TestGenerationState:
             )
             return False
 
-        # 新增: 检查连续无改进（只在至少完成3次迭代后才检查）
-        if self.iteration >= 3 and self._check_no_improvement(window=2, threshold=0.5):
+        # 新增: 检查连续无改进（在至少完成2次迭代后才检查）
+        if self.iteration >= 2 and self._check_no_improvement(window=2, threshold=0.5):
             logger.info(f"连续2轮覆盖率和通过率均无明显改进(阈值0.5%), 提前停止 "
                        f"(当前迭代: {self.iteration}, 覆盖率: {self.get_current_coverage():.1f}%)")
             return False
