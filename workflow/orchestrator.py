@@ -61,7 +61,12 @@ class AgenticTestGenerator:
                 'event': event_type,
                 **data
             }
-            self.status_callback(status)
+            self.logger.debug(f"发送事件: {event_type}")
+            try:
+                self.status_callback(status)
+                self.logger.debug(f"事件 {event_type} 已传递给回调函数")
+            except Exception as e:
+                self.logger.error(f"发送事件 {event_type} 时出错: {str(e)}", exc_info=True)
 
     def generate_tests(
         self,
@@ -278,6 +283,7 @@ class AgenticTestGenerator:
             self._log_completion(state)
 
             # 发送完成事件（包含所有结果数据）
+            self.logger.info("准备发送complete事件...")
             summary = self.get_summary(state)
 
             # 准备结果数据
@@ -292,6 +298,10 @@ class AgenticTestGenerator:
                 'branch': str(state.coverage_report.get('branch', '')) if state.coverage_report else ''
             }
 
+            self.logger.info(f"Complete事件数据准备完成: iterations={summary['iterations']}, "
+                           f"final_coverage={summary['final_coverage']:.1f}%, "
+                           f"test_count={summary['test_functions_count']}")
+
             self._emit_status('complete', {
                 'success': summary['success'],
                 'iterations': summary['iterations'],
@@ -304,6 +314,8 @@ class AgenticTestGenerator:
                 'download_url': download_url,
                 'test_code': state.test_code or ''
             })
+
+            self.logger.info("Complete事件已发送到回调队列")
 
         except Exception as e:
             self.logger.error(f"工作流执行异常: {str(e)}", exc_info=True)

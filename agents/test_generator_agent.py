@@ -2,8 +2,9 @@
 测试生成Agent - 负责生成和优化测试用例
 """
 
-from typing import List, Dict
+from typing import List, Dict, Optional, Tuple, Any
 from .base_agent import BaseAgent
+from .helpers.code_cleaner import CodeCleaner
 from workflow.state import TestGenerationState
 from config import AgenticConfig
 
@@ -11,8 +12,255 @@ from config import AgenticConfig
 class TestGeneratorAgent(BaseAgent):
     """测试生成Agent"""
 
-    def __init__(self, glm_service):
+    # 配置常量
+    class Config:
+        """TestGenerator专用配置常量"""
+        # Prompt相关
+        MAX_SOURCE_CODE_LENGTH = 3000  # prompt中源代码的最大长度
+        SIMPLIFIED_CODE_LENGTH = 1500  # 精简代码的阈值
+        MAX_FUNCTIONS_IN_PROMPT = 10  # prompt中显示的最大函数数量
+        MAX_CLASSES_IN_PROMPT = 5  # prompt中显示的最大类数量
+
+        # 显示限制
+        MAX_UNCOVERED_LINES_DISPLAY = 8  # 显示的未覆盖行数上限
+        MAX_UNCOVERED_CONTEXT_LINES = 5  # 未覆盖代码上下文的最大行数
+        MAX_FAILED_TESTS_DISPLAY = 3  # 显示的失败测试数量上限
+        MAX_EXISTING_TESTS_DISPLAY = 15  # 显示的已有测试数量上限
+        MAX_SUGGESTIONS_DISPLAY = 3  # 显示的优化建议数量上限
+        MAX_EDGE_CASES_DISPLAY = 3  # 显示的边界条件数量上限
+        MAX_EXCEPTIONS_DISPLAY = 3  # 显示的异常数量上限
+
+        # 上下文窗口
+        CONTEXT_BEFORE_LINE = 3  # 未覆盖行之前的上下文行数
+        CONTEXT_AFTER_LINE = 2  # 未覆盖行之后的上下文行数
+
+        # 字段提取
+        MIN_FIELD_OCCURRENCE = 2  # 字段被认为是"必需"的最小出现次数
+
+        # 错误分析
+        MAX_ERROR_CONTEXT_LINES = 20  # 错误详情查找的最大行数
+
+        # LLM配置
+        LLM_ANALYSIS_TEMPERATURE = 0.3  # 失败分析时的temperature
+        LLM_ANALYSIS_MAX_TOKENS = 2000  # 失败分析的最大token数
+        LLM_MAX_RETRIES = 3  # LLM调用失败的最大重试次数
+        LLM_RETRY_INITIAL_DELAY = 1.0  # 初始重试延迟（秒）
+        LLM_RETRY_MAX_DELAY = 10.0  # 最大重试延迟（秒）
+        LLM_RETRY_BACKOFF_FACTOR = 2.0  # 指数退避因子
+
+        # 代码验证
+        MAX_CONSECUTIVE_EMPTY_LINES = 2  # 允许的最大连续空行数
+
+        # 文档字符串截断
+        MAX_DOCSTRING_LENGTH = 200  # prompt中docstring的最大长度
+        MAX_DOCSTRING_IN_ANALYSIS = 150  # 分析中docstring的最大长度
+        MAX_DOCSTRING_DISPLAY = 50  # 列表显示中docstring的最大长度
+
+        # 日志
+        MAX_LOG_RESPONSE_LENGTH = 500  # 日志中LLM响应的最大显示长度
+
+    # 预编译的正则表达式（提升性能）
+    import re as _re
+
+    # 字段提取相关
+    RE_FOR_FIELD = _re.compile(r"for\s+\w+\s+in\s*\[([^\]]+)\]")
+    RE_FIELD_IN_LIST = _re.compile(r"['\"]([^'\"]+)['\"]")
+    RE_NOT_IN_CHECK = _re.compile(r"if\s+['\"](\w+)['\"]\s+not\s+in\s+\w+")
+    RE_GET_FIELD = _re.compile(r"\.get\(['\"](\w+)['\"]")
+
+    # unittest转pytest转换相关
+    RE_ASSERT_EQUAL = _re.compile(r'self\.assertEqual\((.*?),\s*(.*?)\)')
+    RE_ASSERT_TRUE = _re.compile(r'self\.assertTrue\((.*?)\)')
+    RE_ASSERT_FALSE = _re.compile(r'self\.assertFalse\((.*?)\)')
+    RE_ASSERT_IS_NONE = _re.compile(r'self\.assertIsNone\((.*?)\)')
+    RE_ASSERT_IS_NOT_NONE = _re.compile(r'self\.assertIsNotNone\((.*?)\)')
+    RE_ASSERT_IN = _re.compile(r'self\.assertIn\((.*?),\s*(.*?)\)')
+
+    # 测试失败解析相关
+    RE_FAILED_TEST = _re.compile(r'::([a-zA-Z_]\w+)\s+FAILED')
+    RE_NAME_ERROR = _re.compile(r'NameError:\s*(.+)')
+    RE_ASSERTION_ERROR = _re.compile(r'assert\s+(.+?)\s+==\s+(.+?)(?:\s|$)')
+    RE_ERROR_TYPE = _re.compile(r'(\w+Error):')
+
+    # 代码清理相关
+    RE_CHINESE_CHARS = _re.compile(r'[\u4e00-\u9fff]')
+    RE_CHINESE_PUNCT = _re.compile(r'[、。，！？；：""''【】《》（）]')
+
+    # 其他
+    RE_MISSING_FIELD = _re.compile(r'缺少字段:\s*(\w+)')
+    RE_JSON_BLOCK = _re.compile(r'```json\n(.*?)\n```', _re.DOTALL)
+    RE_TEST_FUNCTION = _re.compile(r'def (test_\w+)\(')
+    RE_DICT_ASSIGN = _re.compile(r"(\w+)\s*=\s*\{")
+
+    def __init__(self, glm_service: Any):
         super().__init__(glm_service, "TestGenerator")
+        # 模板缓存
+        self._prompt_templates: Dict[str, str] = {}
+        # 初始化代码清理器
+        self.code_cleaner: CodeCleaner = CodeCleaner(self.Config, self.logger)
+
+    def _load_prompt_template(self, template_name: str) -> str:
+        """
+        加载prompt模板文件
+
+        Args:
+            template_name: 模板文件名（不含.txt后缀）
+
+        Returns:
+            模板内容字符串
+        """
+        # 如果已缓存，直接返回
+        if template_name in self._prompt_templates:
+            return self._prompt_templates[template_name]
+
+        # 加载模板文件
+        import os
+        template_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),  # 项目根目录
+            'prompts',
+            f'{template_name}.txt'
+        )
+
+        try:
+            with open(template_path, 'r', encoding='utf-8') as f:
+                template = f.read()
+            # 缓存模板
+            self._prompt_templates[template_name] = template
+            self.logger.debug(f"成功加载prompt模板: {template_name}")
+            return template
+        except FileNotFoundError:
+            self.logger.error(f"找不到prompt模板文件: {template_path}")
+            raise
+        except PermissionError as e:
+            self.logger.error(f"无权限读取prompt模板文件: {template_path} - {e}")
+            raise
+        except UnicodeDecodeError as e:
+            self.logger.error(f"prompt模板文件编码错误: {template_path} - {e}")
+            raise
+        except (IOError, OSError) as e:
+            self.logger.error(f"读取prompt模板文件IO错误: {template_path} - {e}")
+            raise
+
+    def _call_llm_with_retry(self, prompt: str, temperature: Optional[float] = None, max_tokens: Optional[int] = None) -> str:
+        """
+        带重试机制的LLM调用
+
+        Args:
+            prompt: 提示词
+            temperature: 温度参数
+            max_tokens: 最大token数
+
+        Returns:
+            LLM响应字符串
+
+        Raises:
+            Exception: 所有重试失败后抛出最后一次的异常
+        """
+        import time
+
+        last_exception = None
+        retry_delay = self.Config.LLM_RETRY_INITIAL_DELAY
+
+        for attempt in range(self.Config.LLM_MAX_RETRIES):
+            try:
+                # 调用基类的LLM方法
+                response = self._call_llm(
+                    prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens
+                )
+
+                # 成功则返回
+                if attempt > 0:
+                    self.logger.info(f"✓ LLM调用成功（第{attempt + 1}次尝试）")
+                return response
+
+            except Exception as e:
+                last_exception = e
+                error_type = type(e).__name__
+
+                # 判断是否应该重试
+                is_retryable = self._is_retryable_error(e)
+
+                if not is_retryable:
+                    self.logger.error(f"LLM调用遇到不可重试错误: {error_type} - {str(e)}")
+                    raise
+
+                # 最后一次尝试失败，不再重试
+                if attempt == self.Config.LLM_MAX_RETRIES - 1:
+                    self.logger.error(
+                        f"LLM调用失败，已达最大重试次数({self.Config.LLM_MAX_RETRIES}): "
+                        f"{error_type} - {str(e)}"
+                    )
+                    break
+
+                # 记录重试信息
+                self.logger.warning(
+                    f"LLM调用失败（第{attempt + 1}/{self.Config.LLM_MAX_RETRIES}次），"
+                    f"{retry_delay:.1f}秒后重试: {error_type} - {str(e)[:100]}"
+                )
+
+                # 等待后重试
+                time.sleep(retry_delay)
+
+                # 指数退避：下次延迟加倍，但不超过最大值
+                retry_delay = min(
+                    retry_delay * self.Config.LLM_RETRY_BACKOFF_FACTOR,
+                    self.Config.LLM_RETRY_MAX_DELAY
+                )
+
+        # 所有重试都失败，抛出最后的异常
+        raise last_exception
+
+    def _is_retryable_error(self, error: Exception) -> bool:
+        """
+        判断错误是否可重试
+
+        Args:
+            error: 异常对象
+
+        Returns:
+            True if 可重试, False otherwise
+        """
+        error_type = type(error).__name__
+        error_message = str(error).lower()
+
+        # 可重试的错误类型
+        retryable_types = [
+            'TimeoutError',
+            'ConnectionError',
+            'HTTPError',
+            'RequestException',
+            'APIError',
+            'ServiceUnavailable',
+            'RateLimitError',
+        ]
+
+        # 检查错误类型
+        if error_type in retryable_types:
+            return True
+
+        # 检查错误消息中的关键词
+        retryable_keywords = [
+            'timeout',
+            'timed out',
+            'connection',
+            'network',
+            'rate limit',
+            'too many requests',
+            'service unavailable',
+            '503',
+            '502',
+            '504',
+            'gateway',
+        ]
+
+        for keyword in retryable_keywords:
+            if keyword in error_message:
+                return True
+
+        # 默认不可重试（例如参数错误、认证错误等）
+        return False
 
     def execute(self, state: TestGenerationState) -> TestGenerationState:
         """
@@ -53,15 +301,15 @@ class TestGeneratorAgent(BaseAgent):
         prompt = self._build_initial_prompt(state)
 
         try:
-            # 调用LLM
-            response = self._call_llm(
+            # 调用LLM（带重试机制）
+            response = self._call_llm_with_retry(
                 prompt,
                 temperature=AgenticConfig.GENERATION_TEMPERATURE,
                 max_tokens=AgenticConfig.MAX_TOKENS
             )
 
             # 清理代码
-            test_code = self._clean_generated_code(response, state.module_name)
+            test_code = self.code_cleaner.clean_generated_code(response, state.module_name)
 
             state.test_code = test_code
 
@@ -73,8 +321,21 @@ class TestGeneratorAgent(BaseAgent):
                 'code_lines': len(test_code.split('\n'))
             })
 
+        except (ConnectionError, TimeoutError) as e:
+            # 网络/连接错误（重试后仍失败）
+            error_msg = f"LLM连接失败（已重试{self.Config.LLM_MAX_RETRIES}次）: {e}"
+            self.logger.error(error_msg)
+            state.error_messages.append(error_msg)
+        except SyntaxError as e:
+            # 代码生成语法错误
+            error_msg = f"生成的测试代码存在语法错误: {e}"
+            self.logger.error(error_msg)
+            state.error_messages.append(error_msg)
         except Exception as e:
-            self.log_error(state, e)
+            # 其他未预期的错误
+            error_msg = f"初始测试生成失败: {type(e).__name__} - {e}"
+            self.logger.error(error_msg)
+            state.error_messages.append(error_msg)
 
         return state
 
@@ -126,15 +387,15 @@ class TestGeneratorAgent(BaseAgent):
         prompt = self._build_gap_filling_prompt_v2(state, failure_analysis)
 
         try:
-            # 调用LLM
-            response = self._call_llm(
+            # 调用LLM（带重试机制）
+            response = self._call_llm_with_retry(
                 prompt,
                 temperature=AgenticConfig.GENERATION_TEMPERATURE,
                 max_tokens=AgenticConfig.MAX_TOKENS
             )
 
             # 清理代码
-            additional_tests = self._clean_generated_code(response, state.module_name)
+            additional_tests = self.code_cleaner.clean_generated_code(response, state.module_name)
 
             # 自动修正常见错误
             additional_tests = self._auto_fix_common_errors(additional_tests, state)
@@ -150,10 +411,82 @@ class TestGeneratorAgent(BaseAgent):
                 'total_tests': state.test_code.count('def test_')
             })
 
+        except (ConnectionError, TimeoutError) as e:
+            # 网络/连接错误（重试后仍失败）
+            error_msg = f"LLM连接失败（已重试{self.Config.LLM_MAX_RETRIES}次）: {e}"
+            self.logger.error(error_msg)
+            state.error_messages.append(error_msg)
+        except SyntaxError as e:
+            # 代码生成语法错误
+            error_msg = f"补充测试代码存在语法错误: {e}"
+            self.logger.error(error_msg)
+            state.error_messages.append(error_msg)
         except Exception as e:
-            self.log_error(state, e)
+            # 其他未预期的错误
+            error_msg = f"补充测试生成失败: {type(e).__name__} - {e}"
+            self.logger.error(error_msg)
+            state.error_messages.append(error_msg)
 
         return state
+
+    def _truncate_source_code(self, source_code: str, max_length: Optional[int] = None) -> str:
+        """
+        截断源代码到指定长度
+
+        Args:
+            source_code: 原始源代码
+            max_length: 最大长度（默认使用Config中的值）
+
+        Returns:
+            截断后的代码
+        """
+        if max_length is None:
+            max_length = self.Config.MAX_SOURCE_CODE_LENGTH
+
+        if len(source_code) <= max_length:
+            return source_code
+        else:
+            return source_code[:max_length] + f'\n# ... (代码已截断，仅显示前{max_length}字符)'
+
+    def _has_requirements(self, state: TestGenerationState) -> bool:
+        """检查是否有原始需求"""
+        return bool(state.original_requirements and state.original_requirements.strip())
+
+    def _build_functions_section(self, analysis: Any) -> str:
+        """
+        构建需要测试的函数详情section
+
+        Args:
+            analysis: 代码分析结果
+
+        Returns:
+            函数详情的文本section
+        """
+        if not analysis or not hasattr(analysis, 'functions') or not analysis.functions:
+            return ""
+
+        functions_section = "\n## 需要测试的函数\n\n**必须为以下每个公开函数生成测试用例：**\n\n"
+
+        for func in analysis.functions:
+            if func.get('is_public', True):
+                args_str = ', '.join(func.get('args', []))
+                func_name = func.get('name', 'unknown')
+                functions_section += f"### {func_name}({args_str})\n"
+
+                # 添加函数位置信息
+                start_line = func.get('lineno', '?')
+                end_line = func.get('end_lineno', '?')
+                functions_section += f"- 位置：第{start_line}-{end_line}行\n"
+
+                # 添加文档字符串说明
+                if func.get('docstring'):
+                    docstring = func['docstring'][:self.Config.MAX_DOCSTRING_LENGTH]
+                    functions_section += f"- 说明：{docstring}\n"
+
+                # 明确要求
+                functions_section += f"- **要求：必须生成至少3个测试用例**\n\n"
+
+        return functions_section
 
     def _build_initial_prompt(self, state: TestGenerationState) -> str:
         """
@@ -168,19 +501,14 @@ class TestGeneratorAgent(BaseAgent):
         analysis = state.code_analysis
 
         # 格式化函数列表（只保留关键信息）
-        functions_list = [f['name'] for f in analysis.functions[:10]]
-        classes_list = [c['name'] for c in analysis.classes[:5]]
+        functions_list = [f['name'] for f in analysis.functions[:self.Config.MAX_FUNCTIONS_IN_PROMPT]]
+        classes_list = [c['name'] for c in analysis.classes[:self.Config.MAX_CLASSES_IN_PROMPT]]
 
         # 简化源代码片段
-        source_code_snippet = state.source_code if len(state.source_code) <= 3000 else (
-            state.source_code[:3000] + '\n# ... (代码已截断，仅显示前3000字符)'
-        )
-
-        # 检查是否有原始需求
-        has_requirements = bool(state.original_requirements and state.original_requirements.strip())
+        source_code_snippet = self._truncate_source_code(state.source_code)
 
         # 根据是否有原始需求选择不同的prompt策略
-        if has_requirements:
+        if self._has_requirements(state):
             self.logger.info("使用基于需求的测试生成策略（优先保证正确性）")
             return self._build_requirements_based_prompt(state, source_code_snippet, functions_list, classes_list)
         else:
@@ -188,7 +516,7 @@ class TestGeneratorAgent(BaseAgent):
             return self._build_code_based_prompt(state, source_code_snippet, functions_list, classes_list)
 
     def _build_requirements_based_prompt(self, state: TestGenerationState, source_code_snippet: str,
-                                        functions_list: list, classes_list: list) -> str:
+                                        functions_list: List[str], classes_list: List[str]) -> str:
         """
         基于原始需求生成测试的Prompt（保证正确性 + 覆盖率）
 
@@ -207,280 +535,22 @@ class TestGeneratorAgent(BaseAgent):
         requirements_values = self._extract_requirements_values(state.original_requirements)
 
         # 构建需要测试的函数详情
-        functions_section = ""
-        if analysis and hasattr(analysis, 'functions') and analysis.functions:
-            functions_section = "\n## 需要测试的函数\n\n**必须为以下每个公开函数生成测试用例：**\n\n"
-            for func in analysis.functions:
-                if func.get('is_public', True):
-                    args_str = ', '.join(func.get('args', []))
-                    func_name = func.get('name', 'unknown')
-                    functions_section += f"### {func_name}({args_str})\n"
+        functions_section = self._build_functions_section(analysis)
 
-                    # 添加函数位置信息
-                    start_line = func.get('lineno', '?')
-                    end_line = func.get('end_lineno', '?')
-                    functions_section += f"- 位置：第{start_line}-{end_line}行\n"
+        # 加载并填充模板
+        template = self._load_prompt_template('initial_requirements_based')
 
-                    # 添加文档字符串说明
-                    if func.get('docstring'):
-                        docstring = func['docstring'][:200]
-                        functions_section += f"- 说明：{docstring}\n"
+        prompt = template.format(
+            original_requirements=state.original_requirements,
+            requirements_values=requirements_values,
+            functions_section=functions_section,
+            module_name=state.module_name,
+            functions_count=len(functions_list),
+            classes_list=', '.join(classes_list) if classes_list else '无',
+            branches_count=len(analysis.branches),
+            source_code_snippet=source_code_snippet
+        )
 
-                    # 明确要求
-                    functions_section += f"- **要求：必须生成至少3个测试用例**\n\n"
-
-        prompt = f"""生成pytest测试代码。基于需求生成断言，确保高覆盖率。
-
-## 原始需求（断言的唯一依据）
-
-{state.original_requirements}
-
-{requirements_values}
-{functions_section}
-## 代码信息
-- 模块: {state.module_name}
-- 函数总数: {len(functions_list)}
-- 类: {', '.join(classes_list) if classes_list else '无'}
-- 分支数: {len(analysis.branches)}
-
-```python
-{source_code_snippet}
-```
-
-## 测试生成规则（必须严格遵守！）
-
-### 关键：仔细阅读源代码
-**在生成任何测试前，必须先分析源代码找出：**
-
-1. **必需字段**：
-   - 查找代码中的字段检查，如：
-     * `for field in ['a', 'b', 'c']` → 说明a, b, c都是必需字段
-     * `if 'key' not in data` → 说明key是必需字段
-   - **所有测试的基础数据必须包含所有必需字段！**
-   - 只有测试"缺少字段"时才故意省略某个字段
-
-   示例：如果代码中有 `for field in ['order_id', 'items', 'customer_id']`
-   → 所有测试必须包含这3个字段：`{{'order_id': '...', 'items': [...], 'customer_id': '...'}}`
-
-2. **数值边界**：
-   - 查找数值比较，如：
-     * `if value >= 99` → 边界是99
-     * 测试运费/折扣/其他逻辑时，要用触发该逻辑的值（<99或>=99）
-     * 注意计算顺序：如果先打折再判断，要用折扣后的值
-
-   示例：如果代码中有 `if is_vip or total >= 99: return 0.0`
-   → 测试非0运费：is_vip=False **且** total<99（如50、80、98）
-
-3. **特殊值集合**：
-   - 查找 in 操作，如：
-     * `if code in {{'A': 0.1, 'B': 0.2}}` → 'A'和'B'是有效值
-     * `if province in ['X', 'Y']` → 'X'和'Y'是特殊省份
-
-   示例：如果代码中有 `discounts = {{'SAVE10': 0.1, 'SAVE20': 0.2}}`
-   → 测试有效折扣：'SAVE10' 或 'SAVE20'
-   → 测试无效折扣：'INVALID'（不在字典中）
-
-4. **验证顺序**：
-   - 代码通常按顺序验证：先检查字段存在 → 再检查字段值
-   - 如果要测试后面的逻辑，必须先通过前面的验证
-
-   示例：如果代码先检查 `if 'items' not in data`，再检查 `if not data['items']`
-   → 测试"缺少items字段"：`{{'order_id': '...'}}`（不包含items）
-   → 测试"items为空"：`{{'order_id': '...', 'items': []}}`（包含items但为空）
-
-### 规则1：断言值必须来自需求
-**只测试需求中明确提到的功能和值，不要自己推测或添加需求外的内容！**
-
-✅ 正确示例：
-- 需求说"SAVE10折扣10%(×0.9)，100元→90元"
-- 测试：assert apply_discount(100, 'SAVE10') == 90.0
-
-❌ 错误示例：
-- 需求只说SAVE10和SAVE20
-- 测试却包含：assert apply_discount(100, 'SAVE30') == 70.0  # SAVE30不在需求中！
-
-### 规则2：计算必须正确（极其重要！）
-**必须根据测试数据逐步计算，绝不假设或猜测中间值！**
-
-✅ 正确做法：
-```python
-# 示例：data = [{{'price': a, 'quantity': b}}, {{'price': c, 'quantity': d}}]
-# 步骤1：a × b = result1
-# 步骤2：c × d = result2
-# 步骤3：result1 + result2 = total
-# 步骤4（如有处理）：total × rate = final_result
-# 每一步都要验证计算正确
-assert function(data) == final_result  # 基于逐步计算的准确值
-```
-
-❌ 致命错误（必须避免！）：
-- **假设中间结果**：不看输入数据具体值，凭感觉猜测结果
-- **跳过计算步骤**：直接写期望值而不验证来源
-- **忽视数据类型**：整数、浮点数、字符串混淆
-
-### 规则2.1：理解条件优先级和短路逻辑
-**多个条件组合时，要理解执行顺序。优先条件满足时，后续条件不会执行（短路）。**
-
-通用原则：
-```python
-# 条件判断顺序很重要
-if condition_A or condition_B:
-    # 如果A为True，B不会被检查
-    return result_1
-elif condition_C:
-    return result_2
-else:
-    return result_3
-```
-
-✅ 正确的测试思路：
-1. **识别条件优先级**：哪个条件先判断？
-2. **理解短路行为**：前面的条件为True时，后面的条件不执行
-3. **构造测试场景**：
-   - 测试第一个条件为True → 验证返回result_1（不管后续条件）
-   - 测试第一个条件为False，第二个为True → 验证返回result_2
-   - 测试所有条件为False → 验证返回result_3
-
-❌ 常见错误：
-- **忽略短路逻辑**：假设所有条件都会被检查
-- **混淆条件顺序**：以为条件B总是影响结果，但实际上A为True时B根本不执行
-
-### 规则3：覆盖所有分支
-查看代码，确保每个if-else都有测试：
-- 条件为True的测试
-- 条件为False的测试
-- 边界值测试（如>=N：测试N-1, N, N+1）
-
-必须覆盖的典型分支：
-1. **字段验证（两层检查模式）**：
-   很多代码先检查字段存在，再检查值有效
-
-   - **第1层-字段存在性**：`if 'key' not in data`
-     → 测试：`data = {{}}`（不包含key）→ 触发"缺少字段"
-
-   - **第2层-字段值有效性**：`if not data['key']` 或 `if data['key'] == ''`
-     → 测试：`data = {{'key': ''}}`（包含key但为空/None/[]）→ 触发"值无效"
-
-   **关键**：这是两个不同条件，需要不同的测试数据！
-
-2. **数值边界**：
-   - 对于条件 `if value >= threshold`：
-     - 测试 value < threshold（触发else）
-     - 测试 value == threshold（触发if）
-     - 测试 value > threshold（触发if）
-   - 注意计算顺序：如果有预处理（如折扣），要用处理后的值判断
-
-3. **容器成员检查**：
-   - `if key in dict`：测试key存在和不存在两种情况
-   - `if item in list`：测试item在列表中和不在列表中
-
-4. **逻辑运算**：
-   - `if A or B`：测试A为真、B为真、都为假
-   - `if A and B`：测试都为真、A假、B假
-
-### 规则4：正确处理返回类型
-
-**元组返回**：
-```python
-# ✓ 正确：访问元组元素
-result = function()
-assert result[0] == expected_first
-assert result[1] == expected_second
-
-# ✓ 正确：解包
-first, second = function()
-assert first == expected_first
-
-# ✗ 错误：直接判断真假（元组总是truthy）
-assert not function()  # 即使返回(False, "error")也会失败！
-```
-
-**字典返回**：
-```python
-result = function()
-assert result['key'] == expected_value
-```
-
-**布尔/值返回**：
-```python
-assert function() == expected_value
-assert function() is True/False
-```
-
-### 规则5：不要构造无效的异常测试
-
-**错误做法**：
-```python
-# ✗ 在测试函数内raise异常无法测试被测代码的异常处理
-def test_exception():
-    try:
-        raise Exception("test")
-    except Exception as e:
-        result = function(data)  # 这不会捕获内部异常
-```
-
-**正确做法**：
-```python
-# ✓ 构造会导致函数内部产生异常的输入
-def test_exception():
-    invalid_data = None  # 或其他会触发异常的数据
-    result = function(invalid_data)
-    assert 'error' in result  # 验证异常被正确处理
-```
-
-### 规则6：测试数据构造的逻辑正确性
-
-**关键原则：直接构造目标状态的数据，不要通过操作不存在的数据来构造**
-
-❌ 常见错误：
-```python
-# 错误：尝试从不包含某字段的字典中删除该字段
-data = {{'field_a': 'value1', 'field_b': [...]}}  # 本来就没有field_c
-data.pop('field_c')  # KeyError！不能pop不存在的键
-```
-
-✅ 正确做法：
-```python
-# 正确：直接构造缺少目标字段的字典
-data = {{'field_a': 'value1', 'field_b': [...]}}  # 直接不包含field_c
-result = validate(data)
-assert result[0] == False  # 或根据返回类型判断
-```
-
-**区分"字段缺失"和"字段值无效"：**
-```python
-# 场景1：测试字段完全缺失
-data = {{'field_a': 'value'}}  # 不包含field_b
-# 可能触发："缺少字段"错误
-
-# 场景2：测试字段存在但值无效
-data = {{'field_a': 'value', 'field_b': ''}}  # 包含field_b但为空字符串
-# 可能触发："字段值无效"错误
-
-# 这是两种不同的验证层次，需要分别测试
-```
-
-## 输出格式要求
-
-**⚠️ 绝对禁止使用中文标点符号在代码中！**
-- ❌ 禁止：、。，！？；：""''（）【】
-- ✓ 只用：. , ! ? ; : "" '' () []
-
-**代码格式：**
-```python
-import pytest
-from {state.module_name} import *
-
-def test_function_description():
-    '''Brief description in Chinese is OK in docstring'''
-    # Prepare test data
-    # Call function
-    # Assert based on requirements
-    assert result == expected
-```
-
-立即生成测试（只测试需求中的内容，确保计算正确，覆盖所有分支）：
-"""
         return prompt
 
     def _extract_requirements_values(self, requirements: str) -> str:
@@ -509,7 +579,7 @@ def test_function_description():
         return ""
 
     def _build_code_based_prompt(self, state: TestGenerationState, source_code_snippet: str,
-                                 functions_list: list, classes_list: list) -> str:
+                                 functions_list: List[str], classes_list: List[str]) -> str:
         """
         基于代码逻辑生成测试的Prompt（后备方案）
 
@@ -518,116 +588,22 @@ def test_function_description():
         analysis = state.code_analysis
 
         # 构建需要测试的函数详情
-        functions_section = ""
-        if analysis and hasattr(analysis, 'functions') and analysis.functions:
-            functions_section = "\n## 需要测试的函数\n\n**必须为以下每个公开函数生成测试用例：**\n\n"
-            for func in analysis.functions:
-                if func.get('is_public', True):
-                    args_str = ', '.join(func.get('args', []))
-                    func_name = func.get('name', 'unknown')
-                    functions_section += f"### {func_name}({args_str})\n"
+        functions_section = self._build_functions_section(analysis)
 
-                    # 添加函数位置信息
-                    start_line = func.get('lineno', '?')
-                    end_line = func.get('end_lineno', '?')
-                    functions_section += f"- 位置：第{start_line}-{end_line}行\n"
+        # 加载并填充模板
+        template = self._load_prompt_template('initial_code_based')
 
-                    # 添加文档字符串说明
-                    if func.get('docstring'):
-                        docstring = func['docstring'][:200]
-                        functions_section += f"- 说明：{docstring}\n"
+        prompt = template.format(
+            functions_section=functions_section,
+            module_name=state.module_name,
+            functions_count=len(functions_list),
+            classes_list=', '.join(classes_list) if classes_list else '无',
+            branches_count=len(analysis.branches),
+            edge_cases_list=', '.join(analysis.edge_cases[:self.Config.MAX_EDGE_CASES_DISPLAY]),
+            exceptions_list=', '.join(analysis.exceptions[:self.Config.MAX_EXCEPTIONS_DISPLAY]),
+            source_code_snippet=source_code_snippet
+        )
 
-                    # 明确要求
-                    functions_section += f"- **要求：必须生成至少3个测试用例**\n\n"
-
-        prompt = f"""生成pytest测试代码。
-
-⚠️ **重要提示**：未提供原始业务需求，将基于代码逻辑推理生成测试。
-这种模式下生成的测试主要用于回归测试，可能无法发现业务逻辑错误。
-建议用户提供原始需求以提高测试质量。
-{functions_section}
-## 代码信息
-- 模块: {state.module_name}
-- 函数总数: {len(functions_list)}
-- 类: {', '.join(classes_list) if classes_list else '无'}
-- 分支数: {len(analysis.branches)}
-- 边界条件: {', '.join(analysis.edge_cases[:3])}
-- 异常: {', '.join(analysis.exceptions[:3])}
-
-## 源代码
-```python
-{source_code_snippet}
-```
-
-## 关键要求（非常重要！）
-
-### 1. 分支覆盖要点
-- **数值比较边界**：对于 `if total >= 99`，测试total=98（不满足）和total=99/100（满足）
-- **字典键检查**：区分"键不存在"、"键存在但值为None"、"键存在但值为空容器"
-  * 示例：`items`键缺失 vs `{{'items': None}}` vs `{{'items': []}}`
-- **else分支**：确保if-else的两个分支都测试到
-  * 示例：折扣码在字典中 vs 折扣码不在字典中（无效码）
-
-### 2. 必需字段验证（关键！避免常见错误）
-
-**理解验证层次：**
-代码通常有两层验证：
-1. 第一层：检查字段是否存在（`if 'items' not in data`）
-2. 第二层：检查字段值是否有效（`if not data['items']` 或 `if len(data['items']) == 0`）
-
-**测试设计原则：**
-- **测试"字段缺失"**：专门的测试用例，测试第一层验证
-  - 示例：`data = {{'order_id': '123', 'customer_id': '456'}}`（不包含items）
-  - 期望：返回 "缺少字段: items" 或类似错误
-
-- **测试"字段值无效"**：必须包含所有必需字段，只是值为空/None/[]
-  - 示例：`data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（包含items但为空）
-  - 期望：返回 "无商品" 或类似业务错误
-
-**常见错误（必须避免！）：**
-❌ 错误：想测试"无商品"错误，但缺少items字段
-   → `data = {{'order_id': '123', 'customer_id': '456'}}`（缺少items）
-   → 实际会在第一层验证失败，返回"缺少字段"而不是"无商品"
-
-✓ 正确：想测试"无商品"错误，应该包含items但值为空
-   → `data = {{'order_id': '123', 'items': [], 'customer_id': '456'}}`（items存在但为空）
-   → 会通过第一层验证，在第二层返回"无商品"错误
-
-**测试顺序建议：**
-1. 先测试字段缺失（每个必需字段一个测试）
-2. 再测试字段值无效（空值、None、空列表等）
-3. 最后测试正常业务逻辑
-
-### 3. 条件优先级
-- 注意代码中条件的执行顺序
-- 示例：`if is_vip or total >= 99` - 两个条件都要分别测试
-
-## 输出格式要求（极其重要！）
-
-**代码格式规范：**
-1. **缩进**: 使用4个空格缩进（不要使用Tab）
-2. **顶层代码**: import语句和函数定义必须从行首开始（0缩进）
-3. **函数体**: 函数内代码缩进4个空格
-4. **嵌套代码**: 每层嵌套增加4个空格
-5. **不要添加额外的整体缩进**: 确保所有代码可以直接作为Python文件运行
-
-**必需内容：**
-- import pytest
-- from {state.module_name} import 需要的类/函数
-- 测试函数 (def test_xxx)
-
-**示例格式：**
-```python
-import pytest
-from {state.module_name} import calculate
-
-def test_calculate_positive():
-    result = calculate(5)
-    assert result == 10
-```
-
-立即生成符合格式规范的测试代码：
-"""
         return prompt
 
     def _build_gap_filling_prompt(self, state: TestGenerationState, failed_test_feedback: str = "") -> str:
@@ -645,17 +621,15 @@ def test_calculate_positive():
         current_coverage = state.get_current_coverage()
 
         # 格式化缺口信息
-        uncovered_lines_str = ', '.join(map(str, gaps.uncovered_lines[:8])) if gaps.uncovered_lines else "无"
-        suggestions_str = '\n'.join([f"  {s}" for s in gaps.suggestions[:3]]) if gaps.suggestions else "  无"
+        uncovered_lines_str = ', '.join(map(str, gaps.uncovered_lines[:self.Config.MAX_UNCOVERED_LINES_DISPLAY])) if gaps.uncovered_lines else "无"
+        suggestions_str = '\n'.join([f"  {s}" for s in gaps.suggestions[:self.Config.MAX_SUGGESTIONS_DISPLAY]]) if gaps.suggestions else "  无"
 
         # 获取未覆盖行的代码上下文（带更多上下文）
-        uncovered_context = self._get_detailed_uncovered_context(state.source_code, gaps.uncovered_lines[:5])
+        uncovered_context = self._get_detailed_uncovered_context(state.source_code, gaps.uncovered_lines[:self.Config.MAX_UNCOVERED_CONTEXT_LINES])
 
         # 检查是否有原始需求
-        has_requirements = bool(state.original_requirements and state.original_requirements.strip())
-
         requirements_section = ""
-        if has_requirements:
+        if self._has_requirements(state):
             requirements_section = f"""
 ## 原始业务需求（断言值必须基于此）
 
@@ -848,7 +822,7 @@ def test_cover_line_X():
 """
         return prompt
 
-    def _get_detailed_uncovered_context(self, source_code: str, line_numbers: list) -> str:
+    def _get_detailed_uncovered_context(self, source_code: str, line_numbers: List[int]) -> str:
         """
         获取未覆盖行的详细上下文
 
@@ -865,11 +839,11 @@ def test_cover_line_X():
         lines = source_code.split('\n')
         context_parts = []
 
-        for line_no in sorted(line_numbers[:5]):
+        for line_no in sorted(line_numbers[:self.Config.MAX_UNCOVERED_CONTEXT_LINES]):
             if 1 <= line_no <= len(lines):
-                # 显示目标行和前后各2行
-                start = max(0, line_no - 3)
-                end = min(len(lines), line_no + 2)
+                # 显示目标行和前后各N行
+                start = max(0, line_no - self.Config.CONTEXT_BEFORE_LINE)
+                end = min(len(lines), line_no + self.Config.CONTEXT_AFTER_LINE)
 
                 context_lines = []
                 for i in range(start, end):
@@ -902,7 +876,7 @@ def test_cover_line_X():
         if not test_names:
             return "无"
 
-        return ', '.join(test_names[:15]) + (f" 等{len(test_names)}个测试" if len(test_names) > 15 else "")
+        return ', '.join(test_names[:self.Config.MAX_EXISTING_TESTS_DISPLAY]) + (f" 等{len(test_names)}个测试" if len(test_names) > self.Config.MAX_EXISTING_TESTS_DISPLAY else "")
 
     def _simplify_source_code(self, source_code: str) -> str:
         """
@@ -915,7 +889,7 @@ def test_cover_line_X():
             精简后的代码
         """
         # 如果代码不长，直接返回
-        if len(source_code) <= 1500:
+        if len(source_code) <= self.Config.SIMPLIFIED_CODE_LENGTH:
             return source_code
 
         # 保留import、函数定义、if/else关键行
@@ -952,85 +926,8 @@ def test_cover_line_X():
         return result if result.strip() else source_code  # 如果精简失败，返回原代码
 
     def _clean_generated_code(self, response: str, module_name: str) -> str:
-        """
-        清理生成的代码
-
-        Args:
-            response: LLM响应
-            module_name: 模块名
-
-        Returns:
-            清理后的代码
-        """
-        # 调试：输出原始响应的前500字符
-        self.logger.info(f"LLM原始响应（前500字符）: {response[:500]}")
-        self.logger.info(f"LLM响应总长度: {len(response)}")
-
-        # 移除markdown标记
-        code = response.replace('```python', '').replace('```', '').strip()
-
-        # 如果响应为空或太短，返回基础导入
-        if len(code.strip()) < 10:
-            self.logger.warning(f"LLM响应太短或为空，长度: {len(code)}")
-            return f"import pytest\nfrom {module_name} import *\n"
-
-        # 移除开头的解释性文字（如果有）
-        lines = code.split('\n')
-        clean_lines = []
-        code_started = False
-
-        self.logger.info(f"开始清理代码，共{len(lines)}行")
-
-        for i, line in enumerate(lines):
-            # 跳过纯文本说明
-            if not code_started:
-                if line.strip().startswith(('import', 'from', '@', 'def', 'class')):
-                    code_started = True
-                    self.logger.info(f"在第{i+1}行找到代码开始标记: {line[:50]}")
-                else:
-                    continue
-
-            if code_started:
-                clean_lines.append(line)
-
-        self.logger.info(f"清理后保留{len(clean_lines)}行代码")
-        if clean_lines:
-            self.logger.info(f"清理后的前3行: {clean_lines[:3]}")
-
-        code = '\n'.join(clean_lines)
-
-        # 规范化缩进（核心改进）
-        code = self._normalize_indentation(code)
-
-        # 【新增】主动移除中文标点符号（在语法验证前）
-        code = self._remove_chinese_punctuation(code)
-
-        # 确保有pytest导入
-        if 'import pytest' not in code:
-            code = 'import pytest\n' + code
-
-        # 确保有模块导入（如果代码中没有）
-        if f'from {module_name} import' not in code and f'import {module_name}' not in code:
-            # 自动添加导入语句
-            self.logger.warning(f"生成的代码缺少模块导入，自动添加 'from {module_name} import *'")
-
-            # 在pytest导入后添加模块导入
-            lines = code.split('\n')
-            import_added = False
-            new_lines = []
-
-            for line in lines:
-                new_lines.append(line)
-                if 'import pytest' in line and not import_added:
-                    new_lines.append(f'from {module_name} import *')
-                    import_added = True
-
-            code = '\n'.join(new_lines)
-
-        # 验证语法
-        code = self._validate_and_fix_syntax(code, module_name)
-
-        return code
+        """委托到CodeCleaner（已重构）"""
+        return self.code_cleaner.clean_generated_code(response, module_name)
 
     def _merge_test_code(self, existing: str, additional: str) -> str:
         """
@@ -1107,7 +1004,7 @@ def test_cover_line_X():
 
                 # 检查是否重复
                 if test_name in existing_test_names:
-                    self.logger.info(f"跳过重复的测试函数: {test_name}")
+                    self.logger.debug(f"跳过重复的测试函数: {test_name}")
                     in_test = False  # 标记为跳过
                     current_test_name = None
                 else:
@@ -1161,7 +1058,7 @@ def test_cover_line_X():
 
         return '\n'.join(result_lines)
 
-    def _format_functions(self, functions: list) -> str:
+    def _format_functions(self, functions: List[Dict[str, Any]]) -> str:
         """格式化函数列表"""
         if not functions:
             return "  无"
@@ -1170,10 +1067,10 @@ def test_cover_line_X():
             args_str = ', '.join(func['args'])
             result.append(f"  - {func['name']}({args_str})")
             if func.get('docstring'):
-                result.append(f"    文档: {func['docstring'][:50]}...")
+                result.append(f"    文档: {func['docstring'][:self.Config.MAX_DOCSTRING_DISPLAY]}...")
         return '\n'.join(result)
 
-    def _format_classes(self, classes: list) -> str:
+    def _format_classes(self, classes: List[Dict[str, Any]]) -> str:
         """格式化类列表"""
         if not classes:
             return "  无"
@@ -1183,291 +1080,22 @@ def test_cover_line_X():
             result.append(f"  - {cls['name']}")
             result.append(f"    方法: {', '.join(method_names)}")
             if cls.get('docstring'):
-                result.append(f"    文档: {cls['docstring'][:50]}...")
+                result.append(f"    文档: {cls['docstring'][:self.Config.MAX_DOCSTRING_DISPLAY]}...")
         return '\n'.join(result)
 
     def _normalize_indentation(self, code: str) -> str:
-        """
-        规范化代码缩进，修复常见的缩进问题
-
-        Args:
-            code: 原始代码
-
-        Returns:
-            规范化后的代码
-        """
-        import textwrap
-
-        # 1. 将所有tab转换为4个空格
-        code = code.replace('\t', '    ')
-
-        # 2. 移除每行末尾的空白字符
-        lines = [line.rstrip() for line in code.split('\n')]
-
-        # 3. 找到所有顶层定义（import, from, def, class）的最小缩进
-        # 这些语句应该在顶层（缩进为0）
-        min_top_level_indent = float('inf')
-        for line in lines:
-            if line.strip():  # 非空行
-                stripped = line.lstrip()
-                # 检查是否是顶层语句
-                if stripped.startswith(('import ', 'from ', 'def ', 'class ', '@')):
-                    indent = len(line) - len(stripped)
-                    min_top_level_indent = min(min_top_level_indent, indent)
-
-        # 如果没有找到顶层语句，使用第一个非空行的缩进
-        if min_top_level_indent == float('inf'):
-            for line in lines:
-                if line.strip():
-                    min_top_level_indent = len(line) - len(line.lstrip())
-                    break
-
-        # 确保最小缩进是有限值
-        if min_top_level_indent == float('inf'):
-            min_top_level_indent = 0
-
-        # 4. 移除多余的基础缩进
-        if min_top_level_indent > 0:
-            normalized_lines = []
-            for line in lines:
-                if line.strip():  # 非空行
-                    # 移除基础缩进
-                    current_indent = len(line) - len(line.lstrip())
-                    if current_indent >= min_top_level_indent:
-                        # 减去基础缩进
-                        new_indent = current_indent - min_top_level_indent
-                        normalized_lines.append(' ' * new_indent + line.lstrip())
-                    else:
-                        # 保持原样（缩进小于基础缩进的情况，虽然不太可能）
-                        normalized_lines.append(line)
-                else:
-                    normalized_lines.append('')  # 保留空行
-            lines = normalized_lines
-
-        # 5. 移除连续的多个空行，最多保留2个
-        result_lines = []
-        empty_count = 0
-        for line in lines:
-            if not line.strip():
-                empty_count += 1
-                if empty_count <= 2:
-                    result_lines.append(line)
-            else:
-                empty_count = 0
-                result_lines.append(line)
-
-        # 6. 移除开头和结尾的空行
-        while result_lines and not result_lines[0].strip():
-            result_lines.pop(0)
-        while result_lines and not result_lines[-1].strip():
-            result_lines.pop()
-
-        normalized_code = '\n'.join(result_lines)
-
-        self.logger.debug(f"缩进规范化完成，处理了 {len(lines)} 行代码")
-
-        return normalized_code
+        """委托到CodeCleaner（已重构）"""
+        return self.code_cleaner.normalize_indentation(code)
 
     def _remove_chinese_punctuation(self, code: str) -> str:
-        """
-        改进版：只替换中文标点为英文标点，不删除代码行
-
-        对于代码语句（赋值、函数定义等），将全角标点替换为半角标点
-        对于纯注释，如果包含纯中文标点则移除
-
-        Args:
-            code: 原始代码
-
-        Returns:
-            清理后的代码
-        """
-        lines = code.split('\n')
-        fixed_lines = []
-        removed_count = 0
-        replaced_count = 0
-
-        for line in lines:
-            stripped = line.strip()
-
-            # 跳过空行
-            if not stripped:
-                fixed_lines.append(line)
-                continue
-
-            # 保留注释（但检查是否有纯中文标点）
-            if stripped.startswith('#'):
-                # 对注释，检测纯中文标点（不包括全角引号）
-                chinese_only_punct = '、。！？；《》'
-                if any(p in line for p in chinese_only_punct):
-                    self.logger.warning(f"移除包含中文标点的注释: {stripped[:50]}")
-                    removed_count += 1
-                else:
-                    fixed_lines.append(line)
-                continue
-
-            # 保留文档字符串（三引号）
-            if stripped.startswith(('"""', "'''")):
-                fixed_lines.append(line)
-                continue
-
-            # 检测是否为代码语句（包含赋值、函数调用等）
-            is_code_statement = (
-                '=' in line or
-                'def ' in line or
-                'class ' in line or
-                'import ' in line or
-                'from ' in line or
-                'assert ' in line or
-                'return ' in line or
-                'if ' in line or
-                'for ' in line or
-                'while ' in line
-            )
-
-            if is_code_statement:
-                # 对代码语句，只替换全角标点为半角，不删除
-                fixed_line = line
-                original_line = line
-
-                # 全角 → 半角替换
-                fixed_line = fixed_line.replace('"', '"').replace('"', '"')
-                fixed_line = fixed_line.replace(''', "'").replace(''', "'")
-                fixed_line = fixed_line.replace('，', ',')
-                fixed_line = fixed_line.replace('：', ':')
-                fixed_line = fixed_line.replace('（', '(').replace('）', ')')
-                fixed_line = fixed_line.replace('【', '[').replace('】', ']')
-
-                if fixed_line != original_line:
-                    self.logger.info(f"替换全角标点: {original_line.strip()[:50]}...")
-                    replaced_count += 1
-
-                fixed_lines.append(fixed_line)
-            else:
-                # 对其他行（可能是普通语句），也检测纯中文标点
-                chinese_only_punct = '、。！？；《》'
-                if any(p in line for p in chinese_only_punct):
-                    self.logger.warning(f"移除包含中文标点的行: {stripped[:50]}")
-                    removed_count += 1
-                else:
-                    fixed_lines.append(line)
-
-        if removed_count > 0:
-            self.logger.info(f"✓ 移除了 {removed_count} 行中文标点注释")
-
-        if replaced_count > 0:
-            self.logger.info(f"✓ 替换了 {replaced_count} 行全角标点为半角标点")
-
-        return '\n'.join(fixed_lines)
+        """委托到CodeCleaner（已重构）"""
+        return self.code_cleaner.remove_chinese_punctuation(code)
 
     def _validate_and_fix_syntax(self, code: str, module_name: str) -> str:
-        """
-        验证Python语法并尝试修复常见错误
+        """委托到CodeCleaner（已重构）"""
+        return self.code_cleaner.validate_and_fix_syntax(code, module_name)
 
-        Args:
-            code: 代码字符串
-            module_name: 模块名
-
-        Returns:
-            验证/修复后的代码
-        """
-        import ast
-        import re
-
-        try:
-            # 尝试编译代码检查语法
-            ast.parse(code)
-            self.logger.info("✓ 代码语法验证通过")
-            return code
-
-        except SyntaxError as e:
-            self.logger.warning(f"检测到语法错误: {e}")
-
-            # 尝试一些常见的修复
-
-            # 修复1: 检查是否有未闭合的括号/引号
-            # 计算括号平衡
-            open_parens = code.count('(') - code.count(')')
-            open_brackets = code.count('[') - code.count(']')
-            open_braces = code.count('{') - code.count('}')
-
-            if open_parens > 0:
-                self.logger.info(f"检测到 {open_parens} 个未闭合的圆括号，尝试修复")
-                code += ')' * open_parens
-            if open_brackets > 0:
-                self.logger.info(f"检测到 {open_brackets} 个未闭合的方括号，尝试修复")
-                code += ']' * open_brackets
-            if open_braces > 0:
-                self.logger.info(f"检测到 {open_braces} 个未闭合的花括号，尝试修复")
-                code += '}' * open_braces
-
-            # 修复2: 移除明显错误的行（非字符串/注释中的中文标点等）
-            lines = code.split('\n')
-            fixed_lines = []
-            for i, line in enumerate(lines, 1):
-                stripped = line.strip()
-
-                # 保留注释和文档字符串
-                if stripped.startswith('#') or stripped.startswith(('"""', "'''")):
-                    fixed_lines.append(line)
-                    continue
-
-                # 检查是否在字符串字面量内（简单检查：引号数量成对）
-                single_quotes = stripped.count("'")
-                double_quotes = stripped.count('"')
-
-                # 如果包含assert且有中文，很可能是合法的中文断言，保留
-                if 'assert' in stripped and re.search(r'[\u4e00-\u9fff]', stripped):
-                    # 检查中文是否在引号内（粗略检查）
-                    if (single_quotes >= 2 or double_quotes >= 2):
-                        # 中文很可能在字符串内，保留
-                        fixed_lines.append(line)
-                        continue
-
-                # 检查是否有中文标点符号在代码部分（不在字符串中）
-                # 中文标点：、。，！？；：""''【】《》（）
-                has_chinese_punct = bool(re.search(r'[、。，！？；：""''【】《》（）]', stripped))
-
-                if has_chinese_punct and not stripped.startswith(('#', '"""', "'''")):
-                    # 检查是否确实在字符串外
-                    # 简单策略：如果引号不成对，或者中文标点在引号前，则可能是错误
-                    if (single_quotes % 2 == 1) or (double_quotes % 2 == 1):
-                        # 引号不成对，这行可能有问题，但先保留
-                        fixed_lines.append(line)
-                    elif not ('in' in stripped and 'assert' in stripped):
-                        # 如果不是断言语句，且有中文标点，可能是解释性文字
-                        self.logger.warning(f"行 {i} 包含疑似错误的中文标点，已移除: {line[:50]}")
-                        continue
-                    else:
-                        fixed_lines.append(line)
-                else:
-                    fixed_lines.append(line)
-
-            code = '\n'.join(fixed_lines)
-
-            # 再次验证
-            try:
-                ast.parse(code)
-                self.logger.info("✓ 语法修复成功")
-                return code
-            except SyntaxError as e2:
-                self.logger.error(f"语法修复失败: {e2}")
-                self.logger.warning("返回基础测试模板")
-
-                # 返回一个基础的可工作模板
-                return f"""import pytest
-from {module_name} import *
-
-def test_basic():
-    '''基础测试 - 由于生成的代码存在语法错误，使用此占位测试'''
-    assert True  # 占位测试
-"""
-
-        except Exception as e:
-            self.logger.error(f"代码验证异常: {e}")
-            # 如果验证过程本身出错，返回原代码
-            return code
-
-    def _extract_required_fields(self, source_code: str) -> list:
+    def _extract_required_fields(self, source_code: str) -> List[str]:
         """
         从源代码中自动提取必需字段
 
@@ -1484,25 +1112,22 @@ def test_basic():
 
         try:
             # 方法1: 查找 for field in [...] 模式
-            for_pattern = r"for\s+\w+\s+in\s*\[([^\]]+)\]"
-            matches = re.findall(for_pattern, source_code)
+            matches = self.RE_FOR_FIELD.findall(source_code)
             for match in matches:
                 # 提取列表中的字符串
-                fields = re.findall(r"['\"]([^'\"]+)['\"]", match)
+                fields = self.RE_FIELD_IN_LIST.findall(match)
                 required_fields.extend(fields)
 
             # 方法2: 查找 if 'field' not in data 模式
-            not_in_pattern = r"if\s+['\"](\w+)['\"]\s+not\s+in\s+\w+"
-            matches = re.findall(not_in_pattern, source_code)
+            matches = self.RE_NOT_IN_CHECK.findall(source_code)
             required_fields.extend(matches)
 
             # 方法3: 查找 data.get('field') 或 data['field'] 模式（常用字段）
-            get_pattern = r"\.get\(['\"](\w+)['\"]"
-            matches = re.findall(get_pattern, source_code)
-            # 只取出现频率高的字段（至少2次）
+            matches = self.RE_GET_FIELD.findall(source_code)
+            # 只取出现频率高的字段（至少N次）
             from collections import Counter
             field_counts = Counter(matches)
-            frequent_fields = [field for field, count in field_counts.items() if count >= 2]
+            frequent_fields = [field for field, count in field_counts.items() if count >= self.Config.MIN_FIELD_OCCURRENCE]
             required_fields.extend(frequent_fields)
 
             # 去重并保持顺序
@@ -1518,8 +1143,17 @@ def test_basic():
 
             return unique_fields
 
+        except re.error as e:
+            # 正则表达式错误
+            self.logger.warning(f"正则表达式错误，提取必需字段失败: {e}")
+            return []
+        except (AttributeError, TypeError) as e:
+            # 数据类型错误
+            self.logger.warning(f"数据类型错误，提取必需字段失败: {e}")
+            return []
         except Exception as e:
-            self.logger.warning(f"提取必需字段失败: {e}")
+            # 其他未预期错误
+            self.logger.warning(f"提取必需字段失败: {type(e).__name__} - {e}")
             return []
 
     def _extract_test_failures(self, state: TestGenerationState) -> str:
@@ -1566,7 +1200,7 @@ def test_basic():
             if '缺少字段' in line or 'missing' in line.lower():
                 error_types['missing_field'] += 1
                 # 提取缺少的字段名
-                match = re.search(r'缺少字段:\s*(\w+)', line)
+                match = self.RE_MISSING_FIELD.search(line)
                 if match:
                     missing_fields.add(match.group(1))
             elif 'assert' in line.lower() and '==' in line:
@@ -1593,94 +1227,16 @@ def test_basic():
             feedback_lines.append(f"   → 修正：检查函数期望的参数类型")
             feedback_lines.append("")
 
-        # 提取具体的失败示例（最多3个）
+        # 提取具体的失败示例（最多N个）
         feedback_lines.append("**失败示例：**")
-        for i, failed_line in enumerate(failed_tests[:3], 1):
+        for i, failed_line in enumerate(failed_tests[:self.Config.MAX_FAILED_TESTS_DISPLAY], 1):
             feedback_lines.append(f"{i}. {failed_line}")
 
         return '\n'.join(feedback_lines)
 
     def _convert_unittest_to_pytest(self, code: str) -> str:
-        """
-        将unittest格式的测试转换为pytest格式
-
-        Args:
-            code: 原始测试代码
-
-        Returns:
-            转换后的代码
-        """
-        import re
-
-        lines = code.split('\n')
-        converted_lines = []
-
-        for line in lines:
-            stripped = line.strip()
-            indent = line[:len(line) - len(stripped)]
-
-            # 1. 移除测试函数的self参数
-            # def test_something(self): -> def test_something():
-            if stripped.startswith('def test_') and '(self)' in stripped:
-                line = line.replace('(self)', '()')
-                self.logger.info(f"修复unittest格式: 移除self参数 -> {stripped}")
-
-            # 2. 转换self.assertEqual -> assert
-            # self.assertEqual(a, b) -> assert a == b
-            if 'self.assertEqual(' in stripped:
-                match = re.search(r'self\.assertEqual\((.*?),\s*(.*?)\)', stripped)
-                if match:
-                    arg1, arg2 = match.group(1), match.group(2)
-                    line = indent + f'assert {arg1} == {arg2}'
-                    self.logger.info(f"修复unittest格式: self.assertEqual -> assert")
-
-            # 3. 转换self.assertTrue -> assert
-            # self.assertTrue(x) -> assert x
-            elif 'self.assertTrue(' in stripped:
-                match = re.search(r'self\.assertTrue\((.*?)\)', stripped)
-                if match:
-                    arg = match.group(1)
-                    line = indent + f'assert {arg}'
-                    self.logger.info(f"修复unittest格式: self.assertTrue -> assert")
-
-            # 4. 转换self.assertFalse -> assert not
-            # self.assertFalse(x) -> assert not x
-            elif 'self.assertFalse(' in stripped:
-                match = re.search(r'self\.assertFalse\((.*?)\)', stripped)
-                if match:
-                    arg = match.group(1)
-                    line = indent + f'assert not {arg}'
-                    self.logger.info(f"修复unittest格式: self.assertFalse -> assert not")
-
-            # 5. 转换self.assertIsNone -> assert is None
-            # self.assertIsNone(x) -> assert x is None
-            elif 'self.assertIsNone(' in stripped:
-                match = re.search(r'self\.assertIsNone\((.*?)\)', stripped)
-                if match:
-                    arg = match.group(1)
-                    line = indent + f'assert {arg} is None'
-                    self.logger.info(f"修复unittest格式: self.assertIsNone -> assert is None")
-
-            # 6. 转换self.assertIsNotNone -> assert is not None
-            elif 'self.assertIsNotNone(' in stripped:
-                match = re.search(r'self\.assertIsNotNone\((.*?)\)', stripped)
-                if match:
-                    arg = match.group(1)
-                    line = indent + f'assert {arg} is not None'
-                    self.logger.info(f"修复unittest格式: self.assertIsNotNone -> assert is not None")
-
-            # 7. 转换self.assertIn -> assert in
-            # self.assertIn(a, b) -> assert a in b
-            elif 'self.assertIn(' in stripped:
-                match = re.search(r'self\.assertIn\((.*?),\s*(.*?)\)', stripped)
-                if match:
-                    arg1, arg2 = match.group(1), match.group(2)
-                    line = indent + f'assert {arg1} in {arg2}'
-                    self.logger.info(f"修复unittest格式: self.assertIn -> assert in")
-
-            converted_lines.append(line)
-
-        return '\n'.join(converted_lines)
+        """委托到CodeCleaner（已重构）"""
+        return self.code_cleaner.convert_unittest_to_pytest(code)
 
     def _auto_fix_common_errors(self, test_code: str, state: TestGenerationState) -> str:
         """
@@ -1697,7 +1253,7 @@ def test_basic():
         import re
 
         # 首先修复unittest格式到pytest格式
-        test_code = self._convert_unittest_to_pytest(test_code)
+        test_code = self.code_cleaner.convert_unittest_to_pytest(test_code)
 
         # 提取必需字段
         required_fields = self._extract_required_fields(state.source_code)
@@ -1705,7 +1261,7 @@ def test_basic():
         if not required_fields:
             return test_code  # 没有提取到必需字段，跳过修正
 
-        self.logger.info(f"开始自动修正测试代码，必需字段: {required_fields}")
+        self.logger.debug(f"开始自动修正测试代码，必需字段: {required_fields}")
 
         try:
             lines = test_code.split('\n')
@@ -1731,8 +1287,7 @@ def test_basic():
                 if in_test_function and stripped:
                     # 查找字典定义（可能是测试数据）
                     # 模式: data = {...} 或 order_data = {...}
-                    dict_pattern = r"(\w+)\s*=\s*\{"
-                    match = re.match(dict_pattern, stripped)
+                    match = self.RE_DICT_ASSIGN.match(stripped)
 
                     if match and '{' in line:
                         var_name = match.group(1)
@@ -1759,7 +1314,7 @@ def test_basic():
 
                             if missing_fields:
                                 # 添加缺少的字段
-                                self.logger.info(f"在 {var_name} 中自动添加缺少的字段: {missing_fields}")
+                                self.logger.debug(f"在 {var_name} 中自动添加缺少的字段: {missing_fields}")
 
                                 # 找到字典的最后一行
                                 last_line_idx = j
@@ -1810,7 +1365,7 @@ def test_basic():
                                     missing_fields.append(field)
 
                             if missing_fields:
-                                self.logger.info(f"在单行字典 {var_name} 中发现缺少字段: {missing_fields}")
+                                self.logger.debug(f"在单行字典 {var_name} 中发现缺少字段: {missing_fields}")
                                 # 对于单行字典，添加注释提示（不自动修改，避免破坏格式）
                                 fixed_lines.append(line)
                                 comment_indent = current_indent + "    "
@@ -1827,8 +1382,17 @@ def test_basic():
             else:
                 return test_code
 
+        except re.error as e:
+            # 正则表达式错误
+            self.logger.warning(f"正则表达式错误，自动修正失败: {e}")
+            return test_code  # 返回原代码
+        except (KeyError, IndexError, AttributeError) as e:
+            # 数据访问错误
+            self.logger.warning(f"数据访问错误，自动修正失败: {e}")
+            return test_code
         except Exception as e:
-            self.logger.warning(f"自动修正失败: {e}")
+            # 其他未预期错误
+            self.logger.warning(f"自动修正失败: {type(e).__name__} - {e}")
             return test_code  # 返回原代码
 
     def _extract_failed_test_details(self, pytest_output: str) -> List[Dict]:
@@ -1868,7 +1432,7 @@ def test_basic():
             # 匹配失败行：test_xxx.py::test_name FAILED
             if ' FAILED' in line and '::' in line:
                 # 更宽松的正则，支持带下划线的测试名
-                match = re.search(r'::([a-zA-Z_]\w+)\s+FAILED', line)
+                match = self.RE_FAILED_TEST.search(line)
                 if match:
                     test_name = match.group(1)
                     current_test = {
@@ -1880,15 +1444,15 @@ def test_basic():
                         'line': 0
                     }
 
-                    # 查找后续的错误详情（往后看最多20行）
-                    for j in range(i+1, min(i+20, len(lines))):
+                    # 查找后续的错误详情（往后看最多N行）
+                    for j in range(i+1, min(i+self.Config.MAX_ERROR_CONTEXT_LINES, len(lines))):
                         error_line = lines[j]
 
                         # 检测 NameError
                         if 'NameError:' in error_line:
                             current_test['error_type'] = 'NameError'
                             # 提取完整错误信息
-                            error_match = re.search(r'NameError:\s*(.+)', error_line)
+                            error_match = self.RE_NAME_ERROR.search(error_line)
                             if error_match:
                                 current_test['error_message'] = error_match.group(1).strip()
                             else:
@@ -1901,7 +1465,7 @@ def test_basic():
 
                             # 提取 expected vs actual
                             # 格式: "assert 0.0 == 20.0" 或 "E       AssertionError: assert 0.0 == 20.0"
-                            match_assert = re.search(r'assert\s+(.+?)\s+==\s+(.+?)(?:\s|$)', error_line)
+                            match_assert = self.RE_ASSERTION_ERROR.search(error_line)
                             if match_assert:
                                 current_test['actual'] = match_assert.group(1).strip()
                                 current_test['expected'] = match_assert.group(2).strip()
@@ -1911,7 +1475,7 @@ def test_basic():
 
                         # 检测其他常见错误
                         if any(err in error_line for err in ['AttributeError:', 'TypeError:', 'ValueError:', 'KeyError:']):
-                            error_type_match = re.search(r'(\w+Error):', error_line)
+                            error_type_match = self.RE_ERROR_TYPE.search(error_line)
                             if error_type_match:
                                 current_test['error_type'] = error_type_match.group(1)
                                 current_test['error_message'] = error_line.strip()
@@ -1965,7 +1529,7 @@ def test_basic():
 
         return '\n\n'.join(snippets)
 
-    def _extract_json_from_response(self, response: str) -> dict:
+    def _extract_json_from_response(self, response: str) -> Optional[Dict[str, Any]]:
         """
         从LLM响应中提取JSON
 
@@ -1982,7 +1546,7 @@ def test_basic():
             return json.loads(response)
         except json.JSONDecodeError:
             # 提取JSON代码块
-            match = re.search(r'```json\n(.*?)\n```', response, re.DOTALL)
+            match = self.RE_JSON_BLOCK.search(response)
             if match:
                 try:
                     return json.loads(match.group(1))
@@ -2118,7 +1682,12 @@ def test_basic():
 """
 
         try:
-            response = self._call_llm(prompt, temperature=0.3, max_tokens=2000)
+            # 调用LLM进行失败分析（带重试机制）
+            response = self._call_llm_with_retry(
+                prompt,
+                temperature=self.Config.LLM_ANALYSIS_TEMPERATURE,
+                max_tokens=self.Config.LLM_ANALYSIS_MAX_TOKENS
+            )
             result = self._extract_json_from_response(response)
 
             if result:
@@ -2141,14 +1710,43 @@ def test_basic():
                     ]
                 }
 
-        except Exception as e:
-            self.logger.error(f"LLM分析失败: {e}")
+        except (ConnectionError, TimeoutError) as e:
+            # 网络/连接错误（重试后仍失败）
+            self.logger.error(f"LLM分析失败（网络错误）: {e}")
             return {
                 'code_bugs': [],
                 'test_bugs': [
                     {
                         'test': f['test_name'],
-                        'reason': f'分析异常: {e}',
+                        'reason': f'LLM连接失败: {e}',
+                        'fix': '请检查网络连接后重试'
+                    }
+                    for f in failed_tests
+                ]
+            }
+        except (ValueError, KeyError) as e:
+            # JSON解析/访问错误
+            self.logger.error(f"LLM分析结果解析失败: {e}")
+            return {
+                'code_bugs': [],
+                'test_bugs': [
+                    {
+                        'test': f['test_name'],
+                        'reason': 'LLM返回格式错误',
+                        'fix': '请人工检查'
+                    }
+                    for f in failed_tests
+                ]
+            }
+        except Exception as e:
+            # 其他未预期错误
+            self.logger.error(f"LLM分析失败: {type(e).__name__} - {e}")
+            return {
+                'code_bugs': [],
+                'test_bugs': [
+                    {
+                        'test': f['test_name'],
+                        'reason': f'分析异常: {type(e).__name__}',
                         'fix': '请人工检查'
                     }
                     for f in failed_tests
@@ -2183,7 +1781,7 @@ def test_basic():
 
         # 如果有原始需求, 使用LLM判断
         if state.original_requirements and state.original_requirements.strip():
-            self.logger.info(f"使用LLM分析{len(failed_tests)}个失败测试的原因")
+            self.logger.debug(f"使用LLM分析{len(failed_tests)}个失败测试的原因")
             return self._analyze_failures_with_llm(state, failed_tests)
         else:
             # 无需求时, 默认归为测试问题
@@ -2264,7 +1862,7 @@ def test_basic():
 
                     # 添加文档字符串
                     if func_info.get('docstring'):
-                        docstring = func_info['docstring'][:150]
+                        docstring = func_info['docstring'][:self.Config.MAX_DOCSTRING_IN_ANALYSIS]
                         untested_section += f"- 功能：{docstring}\n"
 
                     # 明确要求
@@ -2277,7 +1875,7 @@ def test_basic():
         # 覆盖率缺口部分（只有在没有未测试函数时才关注细节覆盖）
         coverage_section = ""
         if gaps and gaps.uncovered_lines and not gaps.uncovered_functions:
-            uncovered_str = ', '.join(map(str, gaps.uncovered_lines[:8]))
+            uncovered_str = ', '.join(map(str, gaps.uncovered_lines[:self.Config.MAX_UNCOVERED_LINES_DISPLAY]))
             coverage_section = f"""## 覆盖率缺口
 
 当前覆盖率: {current_coverage:.1f}%
@@ -2317,8 +1915,7 @@ def test_basic():
 
     def _extract_existing_test_names(self, test_code: str) -> str:
         """提取已有测试函数名"""
-        import re
-        matches = re.findall(r'def (test_\w+)\(', test_code)
+        matches = self.RE_TEST_FUNCTION.findall(test_code)
         if matches:
             return ', '.join(matches)
         return "无"

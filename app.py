@@ -198,7 +198,10 @@ def generate_stream():
 
             def status_callback(status):
                 """状态回调函数"""
+                event_type = status.get('event', 'unknown')
+                app.logger.info(f"[SSE] 接收到事件: {event_type}")
                 event_queue.put(status)
+                app.logger.debug(f"[SSE] 事件 {event_type} 已放入队列")
 
             def run_generation():
                 """在后台线程运行生成任务"""
@@ -225,8 +228,10 @@ def generate_stream():
                     # 发送错误事件
                     event_queue.put({'event': 'error', 'message': str(e)})
                 finally:
-                    # 添加短暂延迟，确保complete事件被消费后再发送结束信号
-                    time.sleep(0.5)
+                    # 增加延迟时间，确保complete事件被消费后再发送结束信号
+                    app.logger.info("后台线程即将结束，等待2秒确保所有事件都被发送...")
+                    time.sleep(2.0)  # 从0.5秒增加到2秒
+                    app.logger.info("发送结束信号到事件队列")
                     event_queue.put(None)  # 发送结束信号
 
             # 启动后台线程
