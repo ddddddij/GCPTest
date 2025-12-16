@@ -13,6 +13,7 @@ import logging
 import json
 import queue
 import threading
+import time
 
 # 设置日志记录
 logging.basicConfig(level=logging.INFO,  # 设置日志级别为 INFO
@@ -215,89 +216,17 @@ def generate_stream():
                         max_iterations=3
                     )
                     result_holder['state'] = state
-
-                    # 构建并发送final_result事件
-                    test_filename = f'test_{module_name}.py'
-                    download_url = f'/download/{test_filename}'
-
-                    # 确保覆盖率报告可序列化
-                    try:
-                        # 安全地构建覆盖率报告
-                        safe_coverage_report = {
-                            'summary': state.coverage_report.get('summary', {}),
-                            'line': str(state.coverage_report.get('line', '')),
-                            'function': str(state.coverage_report.get('function', '')),
-                            'branch': str(state.coverage_report.get('branch', ''))
-                        }
-
-                        final_result_event = {
-                            'event': 'final_result',
-                            'coverage_report': safe_coverage_report,
-                            'test_output': state.pytest_output or 'Tests completed successfully',
-                            'download_url': download_url,
-                            'test_code': state.test_code
-                        }
-
-                        # 验证JSON可序列化
-                        json.dumps(final_result_event, ensure_ascii=False)
-                        event_queue.put(final_result_event)
-                        app.logger.info("Final result event added to queue")
-
-                    except Exception as json_error:
-                        app.logger.error(f"Final result error: {json_error}", exc_info=True)
-                        # 发送简化版本
-                        simplified_result = {
-                            'event': 'final_result',
-                            'coverage_report': {
-                                'summary': state.coverage_report.get('summary', {}),
-                                'line': str(state.coverage_report.get('line', ''))[:1000],
-                                'function': str(state.coverage_report.get('function', ''))[:1000]
-                            },
-                            'test_output': str(state.pytest_output or '')[:500],
-                            'download_url': download_url,
-                            'test_code': state.test_code
-                        }
-                        event_queue.put(simplified_result)
-                        app.logger.info("Simplified final result event added to queue")
+                    # complete事件已由orchestrator发送，包含所有结果数据
 
                 except Exception as e:
                     import traceback as tb
                     app.logger.error(f"Generation error: {str(e)}\n{tb.format_exc()}")
                     result_holder['error'] = str(e)
-
-                    # 即使出错，也尝试发送已有的结果
-                    if result_holder.get('state'):
-                        state = result_holder['state']
-                        try:
-                            test_filename = f'test_{module_name}.py'
-                            download_url = f'/download/{test_filename}'
-
-                            safe_coverage_report = {
-                                'summary': state.coverage_report.get('summary', {}) if state.coverage_report else {},
-                                'line': str(state.coverage_report.get('line', '')) if state.coverage_report else 'N/A',
-                                'function': str(state.coverage_report.get('function', '')) if state.coverage_report else 'N/A',
-                                'branch': str(state.coverage_report.get('branch', '')) if state.coverage_report else 'N/A'
-                            }
-
-                            final_result_event = {
-                                'event': 'final_result',
-                                'coverage_report': safe_coverage_report,
-                                'test_output': state.pytest_output or 'Tests partially completed',
-                                'download_url': download_url,
-                                'test_code': state.test_code or '# No test code generated',
-                                'error_occurred': True,
-                                'error_message': str(e)
-                            }
-
-                            event_queue.put(final_result_event)
-                            app.logger.info("Final result event (with error) added to queue")
-                        except Exception as final_error:
-                            app.logger.error(f"Failed to send final result after error: {final_error}")
-                            event_queue.put({'event': 'error', 'message': str(e)})
-                    else:
-                        # 如果连state都没有，只发送错误事件
-                        event_queue.put({'event': 'error', 'message': str(e)})
+                    # 发送错误事件
+                    event_queue.put({'event': 'error', 'message': str(e)})
                 finally:
+                    # 添加短暂延迟，确保complete事件被消费后再发送结束信号
+                    time.sleep(0.5)
                     event_queue.put(None)  # 发送结束信号
 
             # 启动后台线程

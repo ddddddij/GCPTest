@@ -277,19 +277,66 @@ class AgenticTestGenerator:
             # ===== 完成 =====
             self._log_completion(state)
 
-            # 发送完成事件
+            # 发送完成事件（包含所有结果数据）
             summary = self.get_summary(state)
+
+            # 准备结果数据
+            test_filename = f'test_{state.module_name}.py'
+            download_url = f'/download/{test_filename}'
+
+            # 安全地构建覆盖率报告
+            safe_coverage_report = {
+                'summary': state.coverage_report.get('summary', {}) if state.coverage_report else {},
+                'line': str(state.coverage_report.get('line', '')) if state.coverage_report else '',
+                'function': str(state.coverage_report.get('function', '')) if state.coverage_report else '',
+                'branch': str(state.coverage_report.get('branch', '')) if state.coverage_report else ''
+            }
+
             self._emit_status('complete', {
                 'success': summary['success'],
                 'iterations': summary['iterations'],
                 'final_coverage': summary['final_coverage'],
                 'target_coverage': summary['target_coverage'],
-                'test_count': summary['test_functions_count']
+                'test_count': summary['test_functions_count'],
+                # 添加结果数据
+                'coverage_report': safe_coverage_report,
+                'test_output': state.pytest_output or 'Tests completed',
+                'download_url': download_url,
+                'test_code': state.test_code or ''
             })
 
         except Exception as e:
             self.logger.error(f"工作流执行异常: {str(e)}", exc_info=True)
             state.error_messages.append(f"工作流异常: {str(e)}")
+
+            # 即使出错，也发送complete事件（包含部分结果）
+            try:
+                summary = self.get_summary(state)
+                test_filename = f'test_{state.module_name}.py'
+                download_url = f'/download/{test_filename}'
+
+                safe_coverage_report = {
+                    'summary': state.coverage_report.get('summary', {}) if state.coverage_report else {},
+                    'line': str(state.coverage_report.get('line', '')) if state.coverage_report else '',
+                    'function': str(state.coverage_report.get('function', '')) if state.coverage_report else '',
+                    'branch': str(state.coverage_report.get('branch', '')) if state.coverage_report else ''
+                }
+
+                self._emit_status('complete', {
+                    'success': False,
+                    'iterations': summary['iterations'],
+                    'final_coverage': summary['final_coverage'],
+                    'target_coverage': summary['target_coverage'],
+                    'test_count': summary['test_functions_count'],
+                    'coverage_report': safe_coverage_report,
+                    'test_output': state.pytest_output or 'Tests partially completed',
+                    'download_url': download_url,
+                    'test_code': state.test_code or '',
+                    'error_occurred': True,
+                    'error_message': str(e)
+                })
+            except Exception as emit_error:
+                self.logger.error(f"Failed to emit complete event after error: {emit_error}")
 
         return state
 

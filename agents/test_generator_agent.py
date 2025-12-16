@@ -1204,30 +1204,41 @@ def test_cover_line_X():
         # 2. 移除每行末尾的空白字符
         lines = [line.rstrip() for line in code.split('\n')]
 
-        # 3. 检测并移除整体的多余缩进
-        # 找到第一个非空行的缩进作为基准
-        first_indent = None
+        # 3. 找到所有顶层定义（import, from, def, class）的最小缩进
+        # 这些语句应该在顶层（缩进为0）
+        min_top_level_indent = float('inf')
         for line in lines:
             if line.strip():  # 非空行
-                # 计算前导空格数
-                indent = len(line) - len(line.lstrip())
-                if first_indent is None or indent < first_indent:
-                    first_indent = indent
-                # 如果是顶层语句（import, from, def, class），缩进应该为0
                 stripped = line.lstrip()
-                if stripped.startswith(('import ', 'from ')):
-                    first_indent = min(first_indent or 0, indent)
+                # 检查是否是顶层语句
+                if stripped.startswith(('import ', 'from ', 'def ', 'class ', '@')):
+                    indent = len(line) - len(stripped)
+                    min_top_level_indent = min(min_top_level_indent, indent)
+
+        # 如果没有找到顶层语句，使用第一个非空行的缩进
+        if min_top_level_indent == float('inf'):
+            for line in lines:
+                if line.strip():
+                    min_top_level_indent = len(line) - len(line.lstrip())
                     break
 
+        # 确保最小缩进是有限值
+        if min_top_level_indent == float('inf'):
+            min_top_level_indent = 0
+
         # 4. 移除多余的基础缩进
-        if first_indent and first_indent > 0:
+        if min_top_level_indent > 0:
             normalized_lines = []
             for line in lines:
                 if line.strip():  # 非空行
                     # 移除基础缩进
-                    if line.startswith(' ' * first_indent):
-                        normalized_lines.append(line[first_indent:])
+                    current_indent = len(line) - len(line.lstrip())
+                    if current_indent >= min_top_level_indent:
+                        # 减去基础缩进
+                        new_indent = current_indent - min_top_level_indent
+                        normalized_lines.append(' ' * new_indent + line.lstrip())
                     else:
+                        # 保持原样（缩进小于基础缩进的情况，虽然不太可能）
                         normalized_lines.append(line)
                 else:
                     normalized_lines.append('')  # 保留空行
@@ -1589,6 +1600,88 @@ def test_basic():
 
         return '\n'.join(feedback_lines)
 
+    def _convert_unittest_to_pytest(self, code: str) -> str:
+        """
+        将unittest格式的测试转换为pytest格式
+
+        Args:
+            code: 原始测试代码
+
+        Returns:
+            转换后的代码
+        """
+        import re
+
+        lines = code.split('\n')
+        converted_lines = []
+
+        for line in lines:
+            stripped = line.strip()
+            indent = line[:len(line) - len(stripped)]
+
+            # 1. 移除测试函数的self参数
+            # def test_something(self): -> def test_something():
+            if stripped.startswith('def test_') and '(self)' in stripped:
+                line = line.replace('(self)', '()')
+                self.logger.info(f"修复unittest格式: 移除self参数 -> {stripped}")
+
+            # 2. 转换self.assertEqual -> assert
+            # self.assertEqual(a, b) -> assert a == b
+            if 'self.assertEqual(' in stripped:
+                match = re.search(r'self\.assertEqual\((.*?),\s*(.*?)\)', stripped)
+                if match:
+                    arg1, arg2 = match.group(1), match.group(2)
+                    line = indent + f'assert {arg1} == {arg2}'
+                    self.logger.info(f"修复unittest格式: self.assertEqual -> assert")
+
+            # 3. 转换self.assertTrue -> assert
+            # self.assertTrue(x) -> assert x
+            elif 'self.assertTrue(' in stripped:
+                match = re.search(r'self\.assertTrue\((.*?)\)', stripped)
+                if match:
+                    arg = match.group(1)
+                    line = indent + f'assert {arg}'
+                    self.logger.info(f"修复unittest格式: self.assertTrue -> assert")
+
+            # 4. 转换self.assertFalse -> assert not
+            # self.assertFalse(x) -> assert not x
+            elif 'self.assertFalse(' in stripped:
+                match = re.search(r'self\.assertFalse\((.*?)\)', stripped)
+                if match:
+                    arg = match.group(1)
+                    line = indent + f'assert not {arg}'
+                    self.logger.info(f"修复unittest格式: self.assertFalse -> assert not")
+
+            # 5. 转换self.assertIsNone -> assert is None
+            # self.assertIsNone(x) -> assert x is None
+            elif 'self.assertIsNone(' in stripped:
+                match = re.search(r'self\.assertIsNone\((.*?)\)', stripped)
+                if match:
+                    arg = match.group(1)
+                    line = indent + f'assert {arg} is None'
+                    self.logger.info(f"修复unittest格式: self.assertIsNone -> assert is None")
+
+            # 6. 转换self.assertIsNotNone -> assert is not None
+            elif 'self.assertIsNotNone(' in stripped:
+                match = re.search(r'self\.assertIsNotNone\((.*?)\)', stripped)
+                if match:
+                    arg = match.group(1)
+                    line = indent + f'assert {arg} is not None'
+                    self.logger.info(f"修复unittest格式: self.assertIsNotNone -> assert is not None")
+
+            # 7. 转换self.assertIn -> assert in
+            # self.assertIn(a, b) -> assert a in b
+            elif 'self.assertIn(' in stripped:
+                match = re.search(r'self\.assertIn\((.*?),\s*(.*?)\)', stripped)
+                if match:
+                    arg1, arg2 = match.group(1), match.group(2)
+                    line = indent + f'assert {arg1} in {arg2}'
+                    self.logger.info(f"修复unittest格式: self.assertIn -> assert in")
+
+            converted_lines.append(line)
+
+        return '\n'.join(converted_lines)
+
     def _auto_fix_common_errors(self, test_code: str, state: TestGenerationState) -> str:
         """
         自动修正测试代码中的常见错误
@@ -1602,6 +1695,9 @@ def test_basic():
         """
         import ast
         import re
+
+        # 首先修复unittest格式到pytest格式
+        test_code = self._convert_unittest_to_pytest(test_code)
 
         # 提取必需字段
         required_fields = self._extract_required_fields(state.source_code)
