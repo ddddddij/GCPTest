@@ -6,6 +6,7 @@ import subprocess
 import traceback
 from GLMService import GLMService
 from workflow.orchestrator import AgenticTestGenerator
+from services.session_manager import SessionManager
 import uuid
 import secrets
 import ast
@@ -24,8 +25,8 @@ logging.basicConfig(level=logging.INFO,  # 设置日志级别为 INFO
 
 app = Flask(__name__)
 
-# 生成一个随机的32字节密钥
-app.secret_key = secrets.token_bytes(32)
+# 使用环境变量或生成随机密钥（更安全）
+app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
 
 # 创建一个全局的 GLMService 实例，这样可以在所有请求之间共享会话历史
 glm_service = GLMService()
@@ -34,8 +35,8 @@ glm_service = GLMService()
 app.config['UPLOAD_FOLDER'] = '/app/uploads'
 app.config['ALLOWED_EXTENSIONS'] = {'py'}
 
-# 创建全局的 AgenticTestGenerator 实例
-agentic_generator = AgenticTestGenerator(glm_service, app.config['UPLOAD_FOLDER'])
+# 初始化会话管理器
+session_manager = SessionManager(app.config['UPLOAD_FOLDER'])
 
 # 确保 uploads 文件夹存在
 if not os.path.exists(app.config['UPLOAD_FOLDER']):
@@ -83,6 +84,20 @@ def clear_chat():
     except Exception as e:
         app.logger.error(f"Error clearing chat: {str(e)}\n{traceback.format_exc()}")
         return jsonify({'error': 'An error occurred clearing the conversation'}), 500
+
+@app.route('/clear-session', methods=['POST'])
+def clear_session():
+    """清理当前会话"""
+    try:
+        session_id = session.get('session_id')
+        if session_id:
+            session_manager.cleanup_session(session_id)
+            session.pop('session_id', None)
+            return jsonify({'message': 'Session cleared successfully'})
+        return jsonify({'error': 'No active session'}), 400
+    except Exception as e:
+        app.logger.error(f"Error clearing session: {str(e)}\n{traceback.format_exc()}")
+        return jsonify({'error': 'An error occurred clearing the session'}), 500
 
 @app.route('/', methods=['GET', 'POST'])
 def index():
@@ -165,6 +180,24 @@ def generate_stream():
     流式生成测试用例，通过SSE实时返回迭代进度
     """
     try:
+        # 获取或创建会话
+        session_id = session.get('session_id')
+        if not session_id:
+            session_info = session_manager.create_session()
+            session_id = session_info['session_id']
+            session['session_id'] = session_id
+            app.logger.info(f"创建新会话: {session_id}")
+        else:
+            session_info = session_manager.get_session(session_id)
+            if not session_info:
+                # 会话过期，创建新的
+                session_info = session_manager.create_session()
+                session_id = session_info['session_id']
+                session['session_id'] = session_id
+                app.logger.info(f"会话过期，创建新会话: {session_id}")
+            else:
+                app.logger.info(f"使用现有会话: {session_id}")
+
         # 获取原始需求（功能规格）
         original_requirements = request.form.get('original_requirements', '')
         # 获取测试策略（可选）
@@ -179,7 +212,8 @@ def generate_stream():
             return jsonify({'error': 'Invalid file type'}), 400
 
         filename = secure_filename(code_file.filename)
-        file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        # 使用会话独立的文件夹
+        file_path = os.path.join(session_info['session_folder'], filename)
         code_file.save(file_path)
 
         module_name = os.path.splitext(filename)[0]
@@ -188,8 +222,8 @@ def generate_stream():
         with open(file_path, 'r') as f:
             code_content = f.read()
 
-        # 保存上传目录路径供后续使用
-        upload_folder = app.config['UPLOAD_FOLDER']
+        # 使用会话独立的上传目录
+        upload_folder = session_info['session_folder']
 
         def generate():
             """SSE事件生成器"""

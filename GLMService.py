@@ -2,6 +2,7 @@ import requests
 import json
 import os
 from typing import List, Dict
+from services.rate_limiter import TokenBucket
 
 class GLMService:
     def __init__(self):
@@ -9,6 +10,9 @@ class GLMService:
         self.api_key = os.getenv('CODEGEEX_API_KEY')
         self.model_id = os.getenv('MODEL_ID')
         self.conversations: Dict[str, List[Dict]] = {}  # 存储多个会话的历史记录
+
+        # 添加限流器：40 QPS（根据您的API配额调整）
+        self.rate_limiter = TokenBucket(rate=40, capacity=80)
 
         # 添加logger
         import logging
@@ -52,6 +56,11 @@ class GLMService:
         }
 
         try:
+            # 等待限流令牌
+            if not self.rate_limiter.wait_for_token(timeout=30):
+                self.logger.warning("[chat] GLM API rate limit exceeded")
+                return "服务繁忙，请稍后再试"
+
             response = requests.post(self.api_url, headers=headers, json=data, timeout=30)
 
             # 记录请求详情
@@ -142,40 +151,63 @@ class GLMService:
             'max_tokens': max_tokens
         }
 
-        try:
-            self.logger.info(f"[chat_once] 开始API请求")
-            self.logger.info(f"[chat_once] URL: {self.api_url}")
-            self.logger.info(f"[chat_once] Model: {self.model_id}")
-            self.logger.info(f"[chat_once] Prompt Length: {len(message)} chars (~{len(message)//4} tokens)")
-            self.logger.info(f"[chat_once] Max Tokens: {max_tokens}")
+        # 添加重试机制
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                # 等待限流令牌
+                if not self.rate_limiter.wait_for_token(timeout=30):
+                    self.logger.warning("[chat_once] GLM API rate limit exceeded")
+                    raise TimeoutError("GLM API rate limit exceeded, please try again later")
 
-            response = requests.post(self.api_url, headers=headers, json=data, timeout=60)
+                self.logger.info(f"[chat_once] 开始API请求 (尝试 {attempt + 1}/{max_retries})")
+                self.logger.info(f"[chat_once] URL: {self.api_url}")
+                self.logger.info(f"[chat_once] Model: {self.model_id}")
+                self.logger.info(f"[chat_once] Prompt Length: {len(message)} chars (~{len(message)//4} tokens)")
+                self.logger.info(f"[chat_once] Max Tokens: {max_tokens}")
 
-            self.logger.info(f"[chat_once] Status Code: {response.status_code}")
+                response = requests.post(self.api_url, headers=headers, json=data, timeout=60)
 
-            response.raise_for_status()
-            result = response.json()
+                self.logger.info(f"[chat_once] Status Code: {response.status_code}")
 
-            if 'choices' not in result or len(result['choices']) == 0:
-                self.logger.error(f"[chat_once] Invalid API response format")
-                self.logger.error(f"[chat_once] Response: {json.dumps(result, ensure_ascii=False)[:500]}")
-                return "API response error"
+                response.raise_for_status()
+                result = response.json()
 
-            assistant_message = result['choices'][0]['message']['content']
-            self.logger.info(f"[chat_once] LLM返回成功，长度: {len(assistant_message)} chars")
+                if 'choices' not in result or len(result['choices']) == 0:
+                    self.logger.error(f"[chat_once] Invalid API response format")
+                    self.logger.error(f"[chat_once] Response: {json.dumps(result, ensure_ascii=False)[:500]}")
+                    return "API response error"
 
-            return assistant_message
+                assistant_message = result['choices'][0]['message']['content']
+                self.logger.info(f"[chat_once] LLM返回成功，长度: {len(assistant_message)} chars")
 
-        except requests.exceptions.HTTPError as e:
-            self.logger.error(f"[chat_once] HTTP Error: {e}")
-            self.logger.error(f"[chat_once] Status Code: {e.response.status_code}")
-            self.logger.error(f"[chat_once] Response: {e.response.text[:1000]}")
-            return "API HTTP Error"
-        except Exception as e:
-            self.logger.error(f"[chat_once] Error: {str(e)}")
-            import traceback
-            self.logger.error(f"[chat_once] Traceback:\n{traceback.format_exc()}")
-            return "API Error"
+                return assistant_message
+
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                self.logger.warning(f"[chat_once] 连接错误 (尝试 {attempt + 1}/{max_retries}): {str(e)}")
+                if attempt < max_retries - 1:
+                    import time
+                    wait_time = 2 ** attempt  # 指数退避: 1s, 2s, 4s
+                    self.logger.info(f"[chat_once] 等待 {wait_time}秒后重试...")
+                    time.sleep(wait_time)
+                    continue
+                else:
+                    self.logger.error(f"[chat_once] 所有重试均失败")
+                    return "API连接失败，请稍后重试"
+            except requests.exceptions.HTTPError as e:
+                self.logger.error(f"[chat_once] HTTP Error: {e}")
+                self.logger.error(f"[chat_once] Status Code: {e.response.status_code}")
+                self.logger.error(f"[chat_once] Response: {e.response.text[:1000]}")
+                return "API HTTP Error"
+            except Exception as e:
+                self.logger.error(f"[chat_once] Error: {str(e)}")
+                import traceback
+                self.logger.error(f"[chat_once] Traceback:\n{traceback.format_exc()}")
+                if attempt < max_retries - 1:
+                    import time
+                    time.sleep(1)
+                    continue
+                return "API Error"
 
     def clear_conversation(self, conversation_id: str = None) -> bool:
         """
@@ -227,6 +259,10 @@ class GLMService:
         }
 
         try:
+            # 等待限流令牌
+            if not self.rate_limiter.wait_for_token(timeout=30):
+                raise TimeoutError("GLM API rate limit exceeded, please try again later")
+
             response = requests.post(self.api_url, headers=headers, json=data)
             response.raise_for_status()
 
