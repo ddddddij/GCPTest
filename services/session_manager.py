@@ -101,7 +101,7 @@ class SessionManager:
                     print(f"[SESSION] Found session file in {folder_name}: {stored_session_id[:8]}...")
 
                     if stored_session_id == session_id:
-                        # 找到了！恢复session信息
+                        # 恢复session信息
                         session_info = {
                             'session_id': session_id,
                             'session_folder': folder_path,
