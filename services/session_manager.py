@@ -21,23 +21,22 @@ class SessionManager:
 
     def create_session(self) -> dict:
         """
-        创建新会话 - 使用可读的文件夹名
+        创建新会话 - 使用session_id前8位作为文件夹名（确保多worker环境下唯一性）
 
         Returns:
             {
                 'session_id': str,
                 'session_folder': str,
-                'folder_name': str,  # 可读的文件夹名
+                'folder_name': str,  # 文件夹名
                 'created_at': datetime
             }
         """
         with self.lock:
-            self.session_counter += 1
-            # 使用可读的文件夹名：user1, user2, user3...
-            folder_name = f"user{self.session_counter}"
-
-            # session_id仍然用UUID（用于Flask session）
+            # session_id使用UUID（全局唯一）
             session_id = str(uuid.uuid4())
+
+            # 使用session_id前8位作为文件夹名，确保跨worker唯一性
+            folder_name = f"session_{session_id[:8]}"
             session_folder = os.path.join(self.base_folder, folder_name)
 
             os.makedirs(session_folder, exist_ok=True)
@@ -55,6 +54,7 @@ class SessionManager:
             }
 
             self.sessions[session_id] = session_info
+            print(f"[SESSION] Created new session: {session_id} -> {folder_name}")
             return session_info
 
     def get_session(self, session_id: str) -> Optional[dict]:
@@ -74,22 +74,22 @@ class SessionManager:
         """
         从文件系统恢复会话信息（用于多worker环境）
 
-        遍历uploads目录下的所有user*文件夹，检查.session_id文件
+        遍历uploads目录下的所有session_*文件夹，检查.session_id文件
         """
         try:
             if not os.path.exists(self.base_folder):
                 print(f"[SESSION] Base folder not found: {self.base_folder}")
                 return None
 
-            print(f"[SESSION] Attempting to recover session {session_id} from filesystem")
+            print(f"[SESSION] Attempting to recover session {session_id[:8]}... from filesystem")
             print(f"[SESSION] Scanning directory: {self.base_folder}")
 
-            # 遍历所有user文件夹
+            # 遍历所有session文件夹
             for folder_name in os.listdir(self.base_folder):
                 folder_path = os.path.join(self.base_folder, folder_name)
 
-                # 检查是否是目录且符合user*模式
-                if not os.path.isdir(folder_path) or not folder_name.startswith('user'):
+                # 检查是否是目录且符合session_*模式
+                if not os.path.isdir(folder_path) or not folder_name.startswith('session_'):
                     continue
 
                 # 检查.session_id文件
@@ -98,7 +98,7 @@ class SessionManager:
                     with open(session_id_file, 'r') as f:
                         stored_session_id = f.read().strip()
 
-                    print(f"[SESSION] Found session file in {folder_name}: {stored_session_id}")
+                    print(f"[SESSION] Found session file in {folder_name}: {stored_session_id[:8]}...")
 
                     if stored_session_id == session_id:
                         # 找到了！恢复session信息
@@ -108,10 +108,10 @@ class SessionManager:
                             'folder_name': folder_name,
                             'created_at': datetime.fromtimestamp(os.path.getctime(folder_path))
                         }
-                        print(f"[SESSION] Successfully recovered session from {folder_name}")
+                        print(f"[SESSION] ✓ Successfully recovered session from {folder_name}")
                         return session_info
 
-            print(f"[SESSION] Session {session_id} not found in filesystem")
+            print(f"[SESSION] ✗ Session {session_id[:8]}... not found in filesystem")
             return None
 
         except Exception as e:
