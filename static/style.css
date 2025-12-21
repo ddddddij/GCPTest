@@ -665,9 +665,15 @@ input[type="submit"]:hover {
     margin: 0;
     padding: 1.5rem;
     overflow-x: auto;
-    font-family: 'Consolas', monospace;
+    font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
     font-size: 0.9rem;
     line-height: 1.5;
+    white-space: pre;
+    tab-size: 8;
+    background: rgba(255, 255, 255, 0.95);
+    color: #333;
+    border-radius: 4px;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .coverage-summary {
@@ -705,18 +711,6 @@ input[type="submit"]:hover {
     background: rgba(0, 0, 0, 0.1);
     padding: 5px 10px;
     border-radius: 4px;
-}
-
-.report pre {
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    font-size: 0.9em;
-    line-height: 1.5;
-    padding: 20px;
-    background: rgba(255, 255, 255, 0.95);
-    color: #333;
-    border-radius: 4px;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .go-back-btn {

@@ -740,6 +740,39 @@
         let currentDownloadUrl = '';
         let currentSessionId = '';  // 添加session_id变量
 
+        // 从覆盖率报告中去除会话文件夹前缀，仅显示文件名（保持列对齐）
+        function stripSessionPrefix(reportText) {
+            if (!reportText) return reportText;
+
+            // 按行处理
+            const lines = reportText.split('\n');
+            const processedLines = lines.map(line => {
+                // 匹配包含文件路径的行（不是标题行或分隔线）
+                const match = line.match(/^(\s*)((?:session_[a-f0-9]{8}|user\d+)\/)(\S+)(\s+.*)$/);
+                if (match) {
+                    // match[1]: 前导空格
+                    // match[2]: 路径前缀 (session_xxx/ 或 userN/)
+                    // match[3]: 文件名 (不含空格)
+                    // match[4]: 空格 + 数据列
+
+                    const prefix = match[1];
+                    const pathPrefix = match[2];
+                    const filename = match[3];
+                    const dataColumns = match[4];
+
+                    // 计算需要补充的空格数（被删除的路径前缀长度）
+                    const paddingNeeded = pathPrefix.length;
+                    const padding = ' '.repeat(paddingNeeded);
+
+                    // 返回：前导空格 + 文件名 + 补充空格 + 数据列
+                    return prefix + filename + padding + dataColumns;
+                }
+                return line;
+            });
+
+            return processedLines.join('\n');
+        }
+
         document.addEventListener('DOMContentLoaded', function () {
             // Tab switching functionality for coverage reports
             const tabs = document.querySelectorAll('.coverage-tab');
@@ -1559,12 +1592,12 @@
                             </div>
                             <div class="coverage-content active" id="line-coverage">
                                 <div class="report">
-                                    <pre>${data.coverage_report.line || 'No report available'}</pre>
+                                    <pre>${stripSessionPrefix(data.coverage_report.line) || 'No report available'}</pre>
                                 </div>
                             </div>
                             <div class="coverage-content" id="function-coverage">
                                 <div class="report">
-                                    <pre>${data.coverage_report.function || 'No report available'}</pre>
+                                    <pre>${stripSessionPrefix(data.coverage_report.function) || 'No report available'}</pre>
                                 </div>
                             </div>
                             <div class="coverage-content" id="pytest-output">
@@ -1772,15 +1805,15 @@
                     summaryItems[2].textContent = coverageReport.summary.function_rate || 'N/A';
                 }
 
-                // 更新详细报告
+                // 更新详细报告（去除会话文件夹前缀）
                 const lineCoverageContent = document.querySelector('#line-coverage pre');
                 if (lineCoverageContent && coverageReport.line) {
-                    lineCoverageContent.textContent = coverageReport.line;
+                    lineCoverageContent.textContent = stripSessionPrefix(coverageReport.line);
                 }
 
                 const functionCoverageContent = document.querySelector('#function-coverage pre');
                 if (functionCoverageContent && coverageReport.function) {
-                    functionCoverageContent.textContent = coverageReport.function;
+                    functionCoverageContent.textContent = stripSessionPrefix(coverageReport.function);
                 }
             }
 
