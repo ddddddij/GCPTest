@@ -8,6 +8,10 @@
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+
+    <!-- CodeMirror CSS -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/theme/monokai.min.css">
     <style>
         /* 原有样式保持不变 */
         /* 添加聊天界面相关样式 */
@@ -360,6 +364,193 @@
         label span {
             display: inline-block;
         }
+
+        /* CodeMirror编辑器样式 */
+        .CodeMirror {
+            height: 500px;  /* 固定高度，确保滚动条正常显示 */
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+        }
+
+        /* 确保CodeMirror滚动区域正常工作 */
+        .CodeMirror-scroll {
+            overflow-y: auto !important;
+            overflow-x: auto !important;
+        }
+
+        /* 测试代码头部区域 - 标题和按钮在同一行 */
+        .test-code-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+            gap: 20px;  /* 标题和按钮之间的最小间距 */
+            min-height: 48px;  /* 确保有足够的高度 */
+        }
+
+        .test-code-header h2 {
+            margin: 0;
+            flex-shrink: 0;
+            margin-right: auto;  /* 推送按钮到最右边 */
+        }
+
+        /* 测试代码操作按钮区域 */
+        .test-code-actions {
+            display: inline-block !important;
+            white-space: nowrap;
+        }
+
+        /* 运行测试按钮 */
+        #runTestButton,
+        .run-test-btn {
+            background: #105186 !important;
+            color: white !important;
+            padding: 10px 20px !important;
+            border: none !important;
+            border-radius: 5px !important;
+            cursor: pointer !important;
+            font-weight: 600 !important;
+            font-size: 14px !important;
+            transition: all 0.3s ease !important;
+            display: inline-block !important;
+            line-height: 1.5 !important;
+            margin: 0 !important;
+            margin-right: 12px !important;
+            vertical-align: middle !important;
+            float: none !important;
+            position: static !important;
+        }
+
+        .run-test-btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .run-test-btn:hover:not(:disabled) {
+            background: #FDB338;
+            color: #171C1D;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(253, 179, 56, 0.3);
+        }
+
+        /* 复制测试代码按钮 - 统一样式 */
+        #copyTestCode {
+            background: #FDB338 !important;
+            color: #171C1D !important;
+            padding: 10px 20px !important;
+            border: none !important;
+            border-radius: 5px !important;
+            cursor: pointer !important;
+            font-weight: 600 !important;
+            font-size: 14px !important;
+            transition: all 0.3s ease !important;
+            display: inline-block !important;
+            line-height: 1.5 !important;
+            margin: 0 !important;
+            vertical-align: middle !important;
+            float: none !important;
+            position: static !important;
+        }
+
+        #copyTestCode:hover {
+            background: #105186;
+            color: white;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(16, 81, 134, 0.3);
+        }
+
+        .run-test-btn .btn-loading {
+            display: none;
+        }
+
+        .run-test-btn.loading .btn-text {
+            display: none;
+        }
+
+        .run-test-btn.loading .btn-loading {
+            display: inline;
+        }
+
+        /* 加载遮罩层 */
+        .overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.7);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            z-index: 9999;
+            flex-direction: column;
+        }
+
+        .overlay.show {
+            display: flex;
+        }
+
+        .overlay-content {
+            text-align: center;
+            color: white;
+        }
+
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top: 4px solid #667eea;
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .overlay-tip {
+            font-size: 14px;
+            opacity: 0.8;
+            margin-top: 10px;
+        }
+
+        /* 通知提示 */
+        .notification {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 15px 20px;
+            border-radius: 5px;
+            color: white;
+            font-weight: 600;
+            z-index: 10000;
+            opacity: 0;
+            transform: translateX(100%);
+            transition: all 0.3s ease;
+            max-width: 400px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        }
+
+        .notification.show {
+            opacity: 1;
+            transform: translateX(0);
+        }
+
+        .notification-success {
+            background: linear-gradient(135deg, #56ab2f 0%, #a8e063 100%);
+        }
+
+        .notification-error {
+            background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%);
+        }
+
+        .notification-warning {
+            background: linear-gradient(135deg, #f09819 0%, #edde5d 100%);
+        }
     </style>
 </head>
 
@@ -435,11 +626,19 @@
             </div>
             <!-- 新增显示测试代码的区域 -->
             <div class="test-code-container">
-                <!-- <h2>生成的测试代码</h2> -->
-                <h2>Generated Test Code</h2>
-                <!-- <button id="copyTestCode">复制测试代码</button> -->
-                <button id="copyTestCode">Copy Test Code</button>
-                <pre id="testCode">{{ test_code|safe }}</pre>
+                <div class="test-code-header">
+                    <!-- <h2>生成的测试代码</h2> -->
+                    <h2>Generated Test Code</h2>
+                    <div class="test-code-actions">
+                        <button id="runTestButton" class="run-test-btn">
+                            <span class="btn-text">▶ Run Tests</span>
+                            <span class="btn-loading">⏳ Running...</span>
+                        </button>
+                        <!-- <button id="copyTestCode">复制测试代码</button> -->
+                        <button id="copyTestCode">Copy Test Code</button>
+                    </div>
+                </div>
+                <textarea id="testCodeEditor" style="display:none;">{{ test_code|safe }}</textarea>
             </div>
             {% else %}
             <h1 id="typingText">Hand in your requirements and code, and we'll help you generate test cases.</h1>
@@ -535,6 +734,12 @@
     </div>
 
     <script>
+        // 全局变量：保存会话信息和CodeMirror实例
+        let testCodeEditor = null;
+        let currentSourceFilename = '';
+        let currentDownloadUrl = '';
+        let currentSessionId = '';  // 添加session_id变量
+
         document.addEventListener('DOMContentLoaded', function () {
             // Tab switching functionality for coverage reports
             const tabs = document.querySelectorAll('.coverage-tab');
@@ -1282,6 +1487,20 @@
                         return;
                     }
 
+                    // 保存源文件名、下载URL和session_id（用于后续重新运行测试）
+                    if (data.source_filename) {
+                        currentSourceFilename = data.source_filename;
+                        console.log('Saved source filename:', currentSourceFilename);
+                    }
+                    if (data.download_url) {
+                        currentDownloadUrl = data.download_url;
+                        console.log('Saved download URL:', currentDownloadUrl);
+                    }
+                    if (data.session_id) {
+                        currentSessionId = data.session_id;
+                        console.log('Saved session ID:', currentSessionId);
+                    }
+
                     // 隐藏进度区域
                     const iterationProgress = document.getElementById('iterationProgress');
                     if (iterationProgress) {
@@ -1356,9 +1575,17 @@
                         </div>
 
                         <div class="test-code-container">
-                            <h2>Generated Test Code</h2>
-                            <button id="copyTestCode">Copy Test Code</button>
-                            <pre id="testCode">${escapeHtml(data.test_code || 'No test code available')}</pre>
+                            <div class="test-code-header">
+                                <h2>Generated Test Code</h2>
+                                <div class="test-code-actions">
+                                    <button id="runTestButton" class="run-test-btn">
+                                        <span class="btn-text">▶ Run Tests</span>
+                                        <span class="btn-loading">⏳ Running...</span>
+                                    </button>
+                                    <button id="copyTestCode">Copy Test Code</button>
+                                </div>
+                            </div>
+                            <textarea id="testCodeEditor" style="display:none;">${escapeHtml(data.test_code || 'No test code available')}</textarea>
                         </div>
                     `;
 
@@ -1410,15 +1637,214 @@
                     });
                 }
 
-                // 绑定复制按钮
+                // 初始化CodeMirror编辑器
+                const editorTextarea = document.getElementById('testCodeEditor');
+                if (editorTextarea && !testCodeEditor) {
+                    testCodeEditor = CodeMirror.fromTextArea(editorTextarea, {
+                        mode: 'python',
+                        theme: 'monokai',
+                        lineNumbers: true,
+                        indentUnit: 4,
+                        indentWithTabs: false,
+                        lineWrapping: true,
+                        matchBrackets: true,
+                        autoCloseBrackets: true,
+                        scrollbarStyle: 'native',  // 使用原生滚动条
+                        extraKeys: {
+                            'Ctrl-Enter': function(cm) {
+                                runEditedTests();
+                            },
+                            'Cmd-Enter': function(cm) {
+                                runEditedTests();
+                            }
+                        }
+                    });
+                    console.log('CodeMirror editor initialized');
+                }
+
+                // 绑定复制按钮（从编辑器获取内容）
                 const copyBtn = document.getElementById('copyTestCode');
                 if (copyBtn) {
                     copyBtn.addEventListener('click', function() {
-                        const testCode = document.getElementById('testCode').innerText;
+                        let testCode = '';
+                        if (testCodeEditor) {
+                            testCode = testCodeEditor.getValue();
+                        } else {
+                            testCode = document.getElementById('testCodeEditor')?.value || '';
+                        }
+
                         navigator.clipboard.writeText(testCode).then(() => {
-                            alert('Test code copied to clipboard!');
+                            showNotification('Test code copied to clipboard!', 'success');
+                        }).catch(err => {
+                            console.error('Failed to copy:', err);
+                            showNotification('Failed to copy code', 'error');
                         });
                     });
+                }
+
+                // 绑定运行测试按钮
+                const runTestBtn = document.getElementById('runTestButton');
+                if (runTestBtn) {
+                    runTestBtn.addEventListener('click', runEditedTests);
+                }
+            }
+
+            // 运行编辑后的测试
+            async function runEditedTests() {
+                const runButton = document.getElementById('runTestButton');
+                if (!runButton || runButton.disabled) return;
+
+                // 检查是否有编辑器实例
+                if (!testCodeEditor) {
+                    showNotification('Editor not initialized', 'error');
+                    return;
+                }
+
+                // 检查是否有源文件名
+                if (!currentSourceFilename) {
+                    showNotification('Source filename not found. Please regenerate tests.', 'error');
+                    return;
+                }
+
+                // 显示加载状态
+                runButton.disabled = true;
+                runButton.classList.add('loading');
+                showOverlay('Running tests...', 'This may take 10-30 seconds');
+
+                try {
+                    // 获取编辑器内容
+                    const editedCode = testCodeEditor.getValue();
+
+                    // 发送请求
+                    const response = await fetch('/rerun-tests', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        credentials: 'same-origin',  // 包含cookies（Flask session）
+                        body: JSON.stringify({
+                            test_code: editedCode,
+                            source_filename: currentSourceFilename,
+                            session_id: currentSessionId  // 显式传递session_id
+                        })
+                    });
+
+                    const data = await response.json();
+
+                    if (data.success) {
+                        // 刷新覆盖率报告
+                        updateCoverageReport(data.coverage_report);
+
+                        // 刷新pytest输出
+                        updateTestOutput(data.test_output);
+
+                        // 更新下载链接
+                        if (data.download_url) {
+                            updateDownloadUrl(data.download_url);
+                        }
+
+                        // 显示成功提示
+                        showNotification('Tests completed successfully!', 'success');
+                    } else {
+                        showNotification('Test execution failed: ' + (data.error || 'Unknown error'), 'error');
+                    }
+
+                } catch (error) {
+                    console.error('Error running tests:', error);
+                    showNotification('Failed to run tests: ' + error.message, 'error');
+                } finally {
+                    // 恢复按钮状态
+                    runButton.disabled = false;
+                    runButton.classList.remove('loading');
+                    hideOverlay();
+                }
+            }
+
+            // 更新覆盖率报告
+            function updateCoverageReport(coverageReport) {
+                if (!coverageReport || !coverageReport.summary) return;
+
+                // 更新Summary
+                const summaryItems = document.querySelectorAll('.summary-item .value');
+                if (summaryItems.length >= 3) {
+                    summaryItems[0].textContent = coverageReport.summary.line_rate || 'N/A';
+                    summaryItems[1].textContent = coverageReport.summary.branch_rate || 'N/A';
+                    summaryItems[2].textContent = coverageReport.summary.function_rate || 'N/A';
+                }
+
+                // 更新详细报告
+                const lineCoverageContent = document.querySelector('#line-coverage pre');
+                if (lineCoverageContent && coverageReport.line) {
+                    lineCoverageContent.textContent = coverageReport.line;
+                }
+
+                const functionCoverageContent = document.querySelector('#function-coverage pre');
+                if (functionCoverageContent && coverageReport.function) {
+                    functionCoverageContent.textContent = coverageReport.function;
+                }
+            }
+
+            // 更新pytest输出
+            function updateTestOutput(testOutput) {
+                const pytestContent = document.querySelector('#pytest-output pre');
+                if (pytestContent && testOutput) {
+                    pytestContent.textContent = testOutput;
+                }
+            }
+
+            // 更新下载链接
+            function updateDownloadUrl(downloadUrl) {
+                const downloadBtn = document.querySelector('.download-button');
+                if (downloadBtn && downloadUrl) {
+                    downloadBtn.href = downloadUrl;
+                    currentDownloadUrl = downloadUrl;
+                }
+            }
+
+            // 显示通知
+            function showNotification(message, type) {
+                // 创建通知元素
+                const notification = document.createElement('div');
+                notification.className = `notification notification-${type}`;
+                notification.textContent = message;
+                document.body.appendChild(notification);
+
+                // 显示动画
+                setTimeout(() => {
+                    notification.classList.add('show');
+                }, 10);
+
+                // 自动隐藏
+                setTimeout(() => {
+                    notification.classList.remove('show');
+                    setTimeout(() => notification.remove(), 300);
+                }, 3000);
+            }
+
+            // 显示加载遮罩
+            function showOverlay(message, tip) {
+                let overlay = document.getElementById('testRunningOverlay');
+                if (!overlay) {
+                    overlay = document.createElement('div');
+                    overlay.id = 'testRunningOverlay';
+                    overlay.className = 'overlay';
+                    overlay.innerHTML = `
+                        <div class="overlay-content">
+                            <div class="spinner"></div>
+                            <p>${message || 'Running tests...'}</p>
+                            <p class="overlay-tip">${tip || 'Please wait...'}</p>
+                        </div>
+                    `;
+                    document.body.appendChild(overlay);
+                }
+                overlay.classList.add('show');
+            }
+
+            // 隐藏加载遮罩
+            function hideOverlay() {
+                const overlay = document.getElementById('testRunningOverlay');
+                if (overlay) {
+                    overlay.classList.remove('show');
                 }
             }
         });
@@ -1426,6 +1852,10 @@
 
 
     </script>
+
+    <!-- CodeMirror JavaScript -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/mode/python/python.min.js"></script>
 </body>
 
 </html>

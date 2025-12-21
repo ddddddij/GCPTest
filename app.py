@@ -28,6 +28,12 @@ app = Flask(__name__)
 # 使用环境变量或生成随机密钥（更安全）
 app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
 
+# Session配置 - 确保session cookie正确设置
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SECURE'] = False  # 本地开发设为False
+app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1小时
+
 # 创建一个全局的 GLMService 实例，这样可以在所有请求之间共享会话历史
 glm_service = GLMService()
 
@@ -186,7 +192,10 @@ def generate_stream():
             session_info = session_manager.create_session()
             session_id = session_info['session_id']
             session['session_id'] = session_id
+            session.permanent = True  # 标记为permanent session
             app.logger.info(f"创建新会话: {session_id}")
+            app.logger.info(f"会话信息: {session_info}")
+            app.logger.info(f"Session Manager中的所有会话: {list(session_manager.sessions.keys())}")
         else:
             session_info = session_manager.get_session(session_id)
             if not session_info:
@@ -194,9 +203,13 @@ def generate_stream():
                 session_info = session_manager.create_session()
                 session_id = session_info['session_id']
                 session['session_id'] = session_id
+                session.permanent = True  # 标记为permanent session
                 app.logger.info(f"会话过期，创建新会话: {session_id}")
+                app.logger.info(f"Session Manager中的所有会话: {list(session_manager.sessions.keys())}")
             else:
+                session.permanent = True  # 确保session持久化
                 app.logger.info(f"使用现有会话: {session_id}")
+                app.logger.info(f"Session Manager中的所有会话: {list(session_manager.sessions.keys())}")
 
         # 获取原始需求（功能规格）
         original_requirements = request.form.get('original_requirements', '')
@@ -278,6 +291,12 @@ def generate_stream():
                     event = event_queue.get(timeout=180)  # 3分钟超时
                     if event is None:
                         break
+
+                    # 如果是complete事件，注入session_id
+                    if event.get('event') == 'complete':
+                        event['session_id'] = session_id
+                        app.logger.info(f"[SSE] 向complete事件注入session_id: {session_id}")
+
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 except queue.Empty:
                     yield f"data: {json.dumps({'event': 'timeout'})}\n\n"
@@ -299,6 +318,138 @@ def generate_stream():
     except Exception as e:
         app.logger.error(f"Stream generation error: {str(e)}\n{traceback.format_exc()}")
         return jsonify({'error': str(e)}), 500
+
+
+# 重新运行编辑后的测试
+@app.route('/rerun-tests', methods=['POST'])
+def rerun_tests():
+    """
+    重新运行编辑后的测试代码
+    """
+    try:
+        data = request.get_json()
+
+        # 验证参数
+        test_code = data.get('test_code')
+        source_filename = data.get('source_filename')
+        session_id_from_body = data.get('session_id')  # 从请求体获取session_id
+
+        if not test_code or not source_filename:
+            return jsonify({
+                'success': False,
+                'error': 'Missing required parameters: test_code and source_filename'
+            }), 400
+
+        # 获取会话信息 - 优先使用请求体中的session_id，其次使用Flask session
+        session_id = session_id_from_body or session.get('session_id')
+        app.logger.info(f"[RERUN] Session ID from request body: {session_id_from_body}")
+        app.logger.info(f"[RERUN] Session ID from Flask session: {session.get('session_id')}")
+        app.logger.info(f"[RERUN] Using session ID: {session_id}")
+
+        # 调试：查看session_manager中所有的session
+        app.logger.info(f"[RERUN] All sessions in manager: {list(session_manager.sessions.keys())}")
+
+        if not session_id:
+            # 尝试从所有活动会话中找到最近的一个（临时解决方案）
+            all_sessions = session_manager.sessions
+            if all_sessions:
+                # 获取最近创建的会话
+                latest_session = max(all_sessions.items(), key=lambda x: x[1]['created_at'])
+                session_id = latest_session[0]
+                session['session_id'] = session_id  # 重新设置session
+                app.logger.info(f"[RERUN] Using latest session: {session_id}")
+            else:
+                app.logger.error("[RERUN] No active session found and no sessions available")
+                return jsonify({
+                    'success': False,
+                    'error': 'No active session found. Please regenerate tests first.'
+                }), 401
+
+        session_info = session_manager.get_session(session_id)
+        if not session_info:
+            app.logger.error(f"[RERUN] Session not found even after filesystem recovery: {session_id}")
+            return jsonify({
+                'success': False,
+                'error': 'Session expired or invalid'
+            }), 404
+
+        app.logger.info(f"[RERUN] Session recovered successfully: {session_info['folder_name']}")
+        session_dir = session_info['session_folder']
+        app.logger.info(f"[RERUN] Rerunning tests in directory: {session_dir}")
+
+        # 代码语法验证（可选）
+        syntax_validation = validate_python_code(test_code)
+        if not syntax_validation['valid']:
+            return jsonify({
+                'success': False,
+                'error': f"Syntax error at line {syntax_validation['line']}: {syntax_validation['error']}"
+            }), 400
+
+        # 保存编辑后的测试代码
+        test_filename = f"test_{source_filename}"
+        test_file_path = os.path.join(session_dir, test_filename)
+
+        with open(test_file_path, 'w', encoding='utf-8') as f:
+            f.write(test_code)
+
+        app.logger.info(f"Test file updated: {test_file_path}")
+
+        # 更新会话历史（可选）
+        session_manager.update_test_file(session_id, test_code)
+
+        # 运行pytest并生成覆盖率报告
+        coverage_reports, test_output = run_pytest_and_generate_coverage(test_file_path)
+
+        # 更新下载URL
+        download_url = url_for('download_test_cases', filename=test_filename)
+
+        return jsonify({
+            'success': True,
+            'coverage_report': coverage_reports,
+            'test_output': test_output,
+            'test_code': test_code,
+            'download_url': download_url
+        })
+
+    except Exception as e:
+        app.logger.error(f"Error in rerun_tests: {str(e)}", exc_info=True)
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
+# 验证Python代码语法
+def validate_python_code(code: str) -> dict:
+    """
+    验证Python代码语法
+
+    Args:
+        code: Python代码字符串
+
+    Returns:
+        {
+            'valid': bool,
+            'error': str or None,
+            'line': int or None
+        }
+    """
+    import ast
+    try:
+        ast.parse(code)
+        return {'valid': True, 'error': None, 'line': None}
+    except SyntaxError as e:
+        return {
+            'valid': False,
+            'error': str(e.msg),
+            'line': e.lineno
+        }
+    except Exception as e:
+        return {
+            'valid': False,
+            'error': str(e),
+            'line': None
+        }
 
 
 # 配置：是否使用Agentic模式（可通过环境变量控制）

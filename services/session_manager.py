@@ -42,6 +42,11 @@ class SessionManager:
 
             os.makedirs(session_folder, exist_ok=True)
 
+            # 创建.session_id文件，用于跨worker进程查找
+            session_id_file = os.path.join(session_folder, '.session_id')
+            with open(session_id_file, 'w') as f:
+                f.write(session_id)
+
             session_info = {
                 'session_id': session_id,
                 'session_folder': session_folder,
@@ -55,7 +60,112 @@ class SessionManager:
     def get_session(self, session_id: str) -> Optional[dict]:
         """获取会话信息"""
         with self.lock:
-            return self.sessions.get(session_id)
+            session = self.sessions.get(session_id)
+
+            # 如果内存中没有（可能是多worker环境），尝试从文件系统恢复
+            if not session:
+                session = self._recover_session_from_filesystem(session_id)
+                if session:
+                    self.sessions[session_id] = session
+
+            return session
+
+    def _recover_session_from_filesystem(self, session_id: str) -> Optional[dict]:
+        """
+        从文件系统恢复会话信息（用于多worker环境）
+
+        遍历uploads目录下的所有user*文件夹，检查.session_id文件
+        """
+        try:
+            if not os.path.exists(self.base_folder):
+                print(f"[SESSION] Base folder not found: {self.base_folder}")
+                return None
+
+            print(f"[SESSION] Attempting to recover session {session_id} from filesystem")
+            print(f"[SESSION] Scanning directory: {self.base_folder}")
+
+            # 遍历所有user文件夹
+            for folder_name in os.listdir(self.base_folder):
+                folder_path = os.path.join(self.base_folder, folder_name)
+
+                # 检查是否是目录且符合user*模式
+                if not os.path.isdir(folder_path) or not folder_name.startswith('user'):
+                    continue
+
+                # 检查.session_id文件
+                session_id_file = os.path.join(folder_path, '.session_id')
+                if os.path.exists(session_id_file):
+                    with open(session_id_file, 'r') as f:
+                        stored_session_id = f.read().strip()
+
+                    print(f"[SESSION] Found session file in {folder_name}: {stored_session_id}")
+
+                    if stored_session_id == session_id:
+                        # 找到了！恢复session信息
+                        session_info = {
+                            'session_id': session_id,
+                            'session_folder': folder_path,
+                            'folder_name': folder_name,
+                            'created_at': datetime.fromtimestamp(os.path.getctime(folder_path))
+                        }
+                        print(f"[SESSION] Successfully recovered session from {folder_name}")
+                        return session_info
+
+            print(f"[SESSION] Session {session_id} not found in filesystem")
+            return None
+
+        except Exception as e:
+            print(f"[SESSION] 恢复会话失败: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def get_session_dir(self, session_id: str) -> Optional[str]:
+        """
+        获取会话的工作目录
+
+        Args:
+            session_id: 会话ID
+
+        Returns:
+            会话目录路径，如果会话不存在返回None
+        """
+        with self.lock:
+            session = self.sessions.get(session_id)
+            if session:
+                return session.get('session_folder')
+            return None
+
+    def update_test_file(self, session_id: str, test_code: str) -> bool:
+        """
+        更新会话中的测试文件内容（可选：保存历史版本）
+
+        Args:
+            session_id: 会话ID
+            test_code: 新的测试代码
+
+        Returns:
+            是否更新成功
+        """
+        with self.lock:
+            session = self.sessions.get(session_id)
+            if not session:
+                return False
+
+            # 可选：保存历史版本
+            if 'test_history' not in session:
+                session['test_history'] = []
+
+            session['test_history'].append({
+                'timestamp': datetime.now().isoformat(),
+                'code': test_code
+            })
+
+            # 限制历史记录数量（避免内存溢出）
+            if len(session['test_history']) > 10:
+                session['test_history'] = session['test_history'][-10:]
+
+            return True
 
     def cleanup_session(self, session_id: str):
         """清理会话文件和缓存"""

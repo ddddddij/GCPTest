@@ -312,7 +312,8 @@ class AgenticTestGenerator:
                 'coverage_report': safe_coverage_report,
                 'test_output': state.pytest_output or 'Tests completed',
                 'download_url': download_url,
-                'test_code': state.test_code or ''
+                'test_code': state.test_code or '',
+                'source_filename': f'{state.module_name}.py'  # 添加源文件名
             })
 
             self.logger.info("Complete事件已发送到回调队列")
@@ -344,6 +345,7 @@ class AgenticTestGenerator:
                     'test_output': state.pytest_output or 'Tests partially completed',
                     'download_url': download_url,
                     'test_code': state.test_code or '',
+                    'source_filename': f'{state.module_name}.py',  # 添加源文件名
                     'error_occurred': True,
                     'error_message': str(e)
                 })
