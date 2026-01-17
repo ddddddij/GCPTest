@@ -37,6 +37,9 @@ class AgenticTestGenerator:
         # 状态回调函数，用于实时通知迭代进度
         self.status_callback: Optional[Callable[[dict], None]] = None
 
+        # 存储session_id用于生成下载URL
+        self.session_id: str = ""
+
         self.logger.info("AgenticTestGenerator 初始化完成")
 
     def set_status_callback(self, callback: Callable[[dict], None]):
@@ -75,7 +78,8 @@ class AgenticTestGenerator:
         test_requirements: str = "",
         module_name: str = "",
         target_coverage: float = 90.0,
-        max_iterations: int = 3
+        max_iterations: int = 3,
+        session_id: str = ""
     ) -> TestGenerationState:
         """
         执行完整的测试生成工作流
@@ -91,6 +95,9 @@ class AgenticTestGenerator:
         Returns:
             最终状态
         """
+        # 存储session_id
+        self.session_id = session_id
+
         # 初始化状态
         state = TestGenerationState(
             source_code=source_code,
@@ -288,7 +295,7 @@ class AgenticTestGenerator:
 
             # 准备结果数据
             test_filename = f'test_{state.module_name}.py'
-            download_url = f'/download/{test_filename}'
+            download_url = f'/download/{test_filename}?session_id={self.session_id}'
 
             # 安全地构建覆盖率报告
             safe_coverage_report = {
@@ -326,7 +333,7 @@ class AgenticTestGenerator:
             try:
                 summary = self.get_summary(state)
                 test_filename = f'test_{state.module_name}.py'
-                download_url = f'/download/{test_filename}'
+                download_url = f'/download/{test_filename}?session_id={self.session_id}'
 
                 safe_coverage_report = {
                     'summary': state.coverage_report.get('summary', {}) if state.coverage_report else {},

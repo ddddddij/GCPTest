@@ -171,7 +171,18 @@ def index():
 @app.route('/download/<filename>')
 def download_test_cases(filename):
     try:
-        file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        session_id = request.args.get('session_id')
+
+        if session_id:
+            # 从session目录查找文件
+            session = session_manager.get_session(session_id)
+            if not session:
+                return jsonify({'error': 'Session not found'}), 404
+            file_path = os.path.join(session['session_folder'], filename)
+        else:
+            # 兼容旧逻辑：从根目录查找
+            file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+
         if not os.path.exists(file_path):
             return jsonify({'error': 'File not found'}), 404
         return send_file(file_path, as_attachment=True)
@@ -263,7 +274,8 @@ def generate_stream():
                         test_requirements=test_requirements,
                         module_name=module_name,
                         target_coverage=target_coverage,
-                        max_iterations=3
+                        max_iterations=3,
+                        session_id=session_id
                     )
                     result_holder['state'] = state
                     # complete事件已由orchestrator发送，包含所有结果数据
@@ -401,7 +413,7 @@ def rerun_tests():
         coverage_reports, test_output = run_pytest_and_generate_coverage(test_file_path)
 
         # 更新下载URL
-        download_url = url_for('download_test_cases', filename=test_filename)
+        download_url = url_for('download_test_cases', filename=test_filename, session_id=session_id)
 
         return jsonify({
             'success': True,
