@@ -14,7 +14,7 @@ from config import AgenticConfig
 def safe_unparse(node):
     """
     兼容不同Python版本的AST节点转字符串函数
-    Python 3.9+有ast.unparse(), 更早版本需要替代方案
+    Python 3.9+有ast.unparse()
     """
     if node is None:
         return None
