@@ -6,7 +6,9 @@
 
 ## 项目简介
 
-GCPTest 是一个利用大语言模型（GLM-4）和多 Agent 协作架构自动生成高质量 Python 测试用例的 Web 应用。系统采用**迭代式生成策略**，通过多轮分析-生成-执行-优化循环，自动提升测试覆盖率和测试代码正确率直至达到目标。
+GCPTest 是一个利用大语言模型（GLM-4-flash）和多 Agent 协作架构自动生成高质量 Python 测试用例的 Web 应用。系统采用**迭代式生成策略**，通过多轮分析-生成-执行-优化循环，自动提升测试覆盖率和测试代码正确率直至达到目标。
+
+系统演示视频见：【GCPTest-基于大模型的Python测试用例自动化生成系统】 https://www.bilibili.com/video/BV1vxEh6hEeV/?share_source=copy_web&vd_source=90ddb769b62bc6bc1eb7e93b3df7bee2
 
 ### 核心特性
 
