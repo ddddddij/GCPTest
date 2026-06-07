@@ -255,8 +255,15 @@
         }
 
         @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.6; }
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.6;
+            }
         }
 
         .phase-icon {
@@ -311,7 +318,7 @@
             display: inline-block;
             width: 20px;
             height: 20px;
-            border: 3px solid rgba(255,255,255,0.3);
+            border: 3px solid rgba(255, 255, 255, 0.3);
             border-radius: 50%;
             border-top-color: white;
             animation: spin 1s ease-in-out infinite;
@@ -320,7 +327,9 @@
         }
 
         @keyframes spin {
-            to { transform: rotate(360deg); }
+            to {
+                transform: rotate(360deg);
+            }
         }
 
         /* 输入框统一样式 */
@@ -367,7 +376,8 @@
 
         /* CodeMirror编辑器样式 */
         .CodeMirror {
-            height: 500px;  /* 固定高度，确保滚动条正常显示 */
+            height: 500px;
+            /* 固定高度，确保滚动条正常显示 */
             border: 1px solid #ddd;
             border-radius: 4px;
             font-size: 14px;
@@ -386,14 +396,17 @@
             justify-content: space-between;
             align-items: center;
             margin-bottom: 15px;
-            gap: 20px;  /* 标题和按钮之间的最小间距 */
-            min-height: 48px;  /* 确保有足够的高度 */
+            gap: 20px;
+            /* 标题和按钮之间的最小间距 */
+            min-height: 48px;
+            /* 确保有足够的高度 */
         }
 
         .test-code-header h2 {
             margin: 0;
             flex-shrink: 0;
-            margin-right: auto;  /* 推送按钮到最右边 */
+            margin-right: auto;
+            /* 推送按钮到最右边 */
         }
 
         /* 测试代码操作按钮区域 */
@@ -508,8 +521,13 @@
         }
 
         @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
         }
 
         .overlay-tip {
@@ -559,15 +577,15 @@
         <img src="https://pic.imgdb.cn/item/670d2088d29ded1a8c3e9f0d.png" alt="Logo">
         <div class="logo-text"></div>
         <ul>
-            <li><a href="#" class="nav-link active" data-target="test">Generate Test Cases</a></li>
-            <li><a href="#" class="nav-link" data-target="chat">Chat With GCPTest</a></li>
+            <li><a href="#" class="nav-link active" data-target="test">生成测试用例</a></li>
+            <li><a href="#" class="nav-link" data-target="chat">与 GCPTest 聊天</a></li>
         </ul>
         <div class="history-section">
             <!-- <h3>历史记录</h3> -->
-            <h3>History Records</h3>
+            <h3>历史记录</h3>
             <div id="historyList"></div>
             <!-- <button id="clearHistory">清空历史记录</button> -->
-            <button id="clearHistory">Clear History</button>
+            <button id="清空历史记录">清空历史记录</button>
         </div>
     </div>
     <div class="main-content">
@@ -575,32 +593,32 @@
         <div class="test-container container">
             {% if coverage_report %}
             <!-- <h1>生成结果</h1> -->
-            <h1>Generated Results</h1>
+            <h1>生成结果</h1>
             <div class="results-header">
                 <!-- <h2>覆盖率报告</h2> -->
-                <h2>Coverage Report</h2>
+                <h2>覆盖率报告</h2>
                 <!-- <a href="{{ download_url }}" class="download-button">下载测试代码</a> -->
-                <a href="{{ download_url }}" class="download-button">Download Test Code</a>
+                <a href="{{ download_url }}" class="download-button">下载测试代码</a>
                 <!-- <button id="goBackButton" class="go-back-btn">返回</button> -->
-                <button id="goBackButton" class="go-back-btn">Return</button>
+                <button id="goBackButton" class="go-back-btn">返回</button>
             </div>
 
             <div class="coverage-container">
                 <!-- 覆盖率摘要 -->
                 {% if coverage_report.summary %}
                 <div class="coverage-summary">
-                    <h3>Coverage Summary</h3>
+                    <h3>覆盖率摘要</h3>
                     <div class="summary-grid">
                         <div class="summary-item">
-                            <span class="label">Line Coverage:</span>
+                            <span class="label">行覆盖率:</span>
                             <span class="value">{{ coverage_report.summary.line_rate }}</span>
                         </div>
                         <div class="summary-item">
-                            <span class="label">Branch Coverage:</span>
+                            <span class="label">分支覆盖率:</span>
                             <span class="value">{{ coverage_report.summary.branch_rate }}</span>
                         </div>
                         <div class="summary-item">
-                            <span class="label">Function Coverage:</span>
+                            <span class="label">函数覆盖率:</span>
                             <span class="value">{{ coverage_report.summary.function_rate }}</span>
                         </div>
                     </div>
@@ -609,9 +627,9 @@
 
                 <div class="coverage-tabs">
                     <!-- <button class="coverage-tab active" data-target="line-coverage">行覆盖率</button> -->
-                    <button class="coverage-tab active" data-target="line-coverage">Total Coverage</button>
+                    <button class="coverage-tab active" data-target="line-coverage">总覆盖率</button>
                     <!-- <button class="coverage-tab" data-target="function-coverage">函数覆盖率</button> -->
-                    <button class="coverage-tab" data-target="function-coverage">Function Coverage</button>
+                    <button class="coverage-tab" data-target="function-coverage">函数覆盖率</button>
                 </div>
                 <div class="coverage-content active" id="line-coverage">
                     <div class="report">
@@ -628,39 +646,39 @@
             <div class="test-code-container">
                 <div class="test-code-header">
                     <!-- <h2>生成的测试代码</h2> -->
-                    <h2>Generated Test Code</h2>
+                    <h2>生成的测试代码</h2>
                     <div class="test-code-actions">
                         <button id="runTestButton" class="run-test-btn">
-                            <span class="btn-text">▶ Run Tests</span>
-                            <span class="btn-loading">⏳ Running...</span>
+                            <span class="btn-text">▶ 运行测试</span>
+                            <span class="btn-loading">⏳ 运行中...</span>
                         </button>
                         <!-- <button id="copyTestCode">复制测试代码</button> -->
-                        <button id="copyTestCode">Copy Test Code</button>
+                        <button id="copyTestCode">复制代码</button>
                     </div>
                 </div>
                 <textarea id="testCodeEditor" style="display:none;">{{ test_code|safe }}</textarea>
             </div>
             {% else %}
-            <h1 id="typingText">Hand in your requirements and code, and we'll help you generate test cases.</h1>
+            <h1 id="typingText">提交你的需求和代码，我们将帮助你生成测试用例</h1>
 
             <!-- Agent迭代进度可视化区域 -->
             <div class="iteration-progress-container" id="iterationProgress">
                 <div class="progress-header">
-                    <h2><span class="spinner"></span>Generating Test Cases...</h2>
-                    <div class="target-info">Target Coverage: <span id="targetCoverageDisplay">90%</span></div>
+                    <h2><span class="spinner"></span>正在生成测试用例...</h2>
+                    <div class="target-info">目标覆盖率： <span id="targetCoverageDisplay">90%</span></div>
                 </div>
 
                 <div class="iterations-timeline" id="iterationsTimeline">
                     <!-- 代码分析阶段 -->
                     <div class="iteration-card" id="analysisCard">
                         <div class="iteration-header">
-                            <span class="iteration-title">Code Analysis</span>
+                            <span class="iteration-title">代码分析</span>
                         </div>
                         <div class="phases-container">
                             <div class="phase-item" id="phase-code_analysis">
                                 <div class="phase-icon">🔍</div>
-                                <div class="phase-name">Analyzing Code</div>
-                                <div class="phase-status">Waiting...</div>
+                                <div class="phase-name">代码分析中</div>
+                                <div class="phase-status">等待中...</div>
                             </div>
                         </div>
                     </div>
@@ -670,56 +688,55 @@
                     <div class="progress-bar-container">
                         <div class="progress-bar" id="overallProgressBar" style="width: 0%">0%</div>
                     </div>
-                    <div class="status-message" id="statusMessage">Initializing...</div>
+                    <div class="status-message" id="statusMessage">初始化...</div>
                 </div>
             </div>
 
             <form method="post" enctype="multipart/form-data" id="generateForm">
                 <!-- 新增：原始需求输入框 -->
                 <label for="original_requirements">
-                    <span style="color: white; font-weight: bold;">📋 Original Requirements (Business Spec):</span>
+                    <span style="color: white; font-weight: bold;">📋 原始需求（业务规范）:</span>
                 </label>
                 <textarea id="original_requirements" name="original_requirements" rows="6"
-                          placeholder="Example:&#10;## Discount Rules&#10;- SAVE10: 10% discount (×0.9), e.g. $100 → $90&#10;- SAVE20: 20% discount (×0.8)&#10;&#10;## Shipping Rules&#10;- VIP or order ≥ $99: Free shipping&#10;- Remote areas (Tibet/Xinjiang/Qinghai): $20&#10;- Other areas: $10"></textarea>
+                    placeholder="举例说明&#10;## Discount Rules&#10;- SAVE10: 10% discount (×0.9), e.g. $100 → $90&#10;- SAVE20: 20% discount (×0.8)&#10;&#10;## Shipping Rules&#10;- VIP or order ≥ $99: Free shipping&#10;- Remote areas (Tibet/Xinjiang/Qinghai): $20&#10;- Other areas: $10"></textarea>
 
                 <!-- 测试策略（改为可选） -->
                 <label for="test_requirements">
-                    <span>🎯 Test Strategy (Optional):</span>
-                    <span style="font-size: 12px; opacity: 0.7; font-weight: normal;">Leave blank to use intelligent strategy based on requirements</span>
+                    <span>🎯 测试策略（可选）:</span>
+                    <span style="font-size: 12px; opacity: 0.7; font-weight: normal;">留空以根据需求使用智能策略</span>
                 </label>
                 <textarea id="test_requirements" name="test_requirements" rows="3"
-                          placeholder="Optional: Specify coverage targets, special test scenarios, etc."></textarea>
+                    placeholder="可选：指定覆盖目标、特殊测试场景等"></textarea>
 
                 <!-- Target Coverage Input -->
-                <label for="target_coverage">Target Coverage (%)：</label>
-                <input type="number" id="target_coverage" name="target_coverage"
-                       min="50" max="100" value="90" step="5"
-                       style="padding: 10px; border: 2px solid #105186; border-radius: 4px; font-size: 16px; width: 100%; box-sizing: border-box; margin-bottom: 15px;">
+                <label for="target_coverage">目标覆盖率(%)：</label>
+                <input type="number" id="target_coverage" name="target_coverage" min="50" max="100" value="90" step="5"
+                    style="padding: 10px; border: 2px solid #105186; border-radius: 4px; font-size: 16px; width: 100%; box-sizing: border-box; margin-bottom: 15px;">
 
                 <div class="file-upload">
                     <!-- <label for="code_file">请上传代码文件：</label> -->
-                    <label for="code_file">Please Upload Code File：</label>
+                    <label for="code_file">请上传代码文件：</label>
                     <!-- <label for="code_file" class="file-label">选择文件</label> -->
-                    <label for="code_file" class="file-label">Select File</label>
+                    <label for="code_file" class="file-label">选择文件</label>
                     <input type="file" id="code_file" name="code_file" accept=".py">
                     <span id="fileName" class="file-name"></span>
                 </div>
-                <input type="submit" value="Generate">
+                <input type="submit" value="开始生成">
             </form>
             {% endif %}
         </div>
 
         <!-- 聊天界面 -->
         <div class="chat-container container" style="display: none;">
-            <h1>Chat with GCPTest</h1>
+            <h1>与 GCPTest 聊天</h1>
             <div class="chat-messages" id="chatMessages">
                 <div class="message bot">
-                    Hello! I'm GCPTest. How can I help you with test case generation today?
+                    你好！我是 GCPTest。今天我可以如何帮助你生成测试用例？
                 </div>
             </div>
             <div class="chat-input">
                 <textarea id="chatInput" placeholder="Type your message here..."></textarea>
-                <button id="sendMessage">Send</button>
+                <button id="sendMessage">发送</button>
             </div>
         </div>
     </div>
@@ -727,9 +744,9 @@
     <div id="uploadModal" class="modal">
         <div class="modal-content">
             <!-- <p>文件上传成功，请点击生成。</p> -->
-            <p>File uploaded successfully. Please click “Generate.”</p>
+            <p>文件上传成功。请点击“生成”</p>
             <!-- <button class="close-btn" id="closeModal">关闭</button> -->
-            <button class="close-btn" id="closeModal">Close</button>
+            <button class="close-btn" id="closeModal">关闭</button>
         </div>
     </div>
 
@@ -1006,7 +1023,7 @@
                 historyList.innerHTML = '';
                 if (history.length === 0) {
                     // historyList.innerHTML = '<p>暂无历史记录</p>';
-                    historyList.innerHTML = '<p>No History Records Available</p>';
+                    historyList.innerHTML = '<p>暂无历史记录</p>';
                     return;
                 }
 
@@ -1198,7 +1215,7 @@
             let targetCoverage = 90;
 
             if (generateForm) {
-                generateForm.addEventListener('submit', function(e) {
+                generateForm.addEventListener('submit', function (e) {
                     e.preventDefault();
 
                     const formData = new FormData(generateForm);
@@ -1270,16 +1287,16 @@
                     }
                 }
 
-                xhr.onprogress = function() {
+                xhr.onprogress = function () {
                     processResponseText();
                 };
 
-                xhr.onerror = function() {
+                xhr.onerror = function () {
                     statusMessage.textContent = 'Error: Connection failed';
                     console.error('XHR error');
                 };
 
-                xhr.onload = function() {
+                xhr.onload = function () {
                     // 处理最后一批数据
                     processResponseText();
 
@@ -1438,7 +1455,7 @@
 
                 const statusEl = phaseElement.querySelector('.phase-status');
                 if (data.status === 'running') {
-                    statusEl.textContent = 'Running...';
+                    statusEl.textContent = '运行中...';
                     statusMessage.textContent = `${data.phase_name}...`;
                 } else if (data.status === 'completed') {
                     statusEl.textContent = 'Completed';
@@ -1462,23 +1479,23 @@
                 card.innerHTML = `
                     <div class="iteration-header">
                         <span class="iteration-title">Iteration ${iteration}</span>
-                        <span class="iteration-coverage" id="coverage-${iteration}">Coverage: --</span>
+                        <span class="iteration-coverage" id="coverage-${iteration}">覆盖率: --</span>
                     </div>
                     <div class="phases-container">
                         <div class="phase-item" data-phase="test_generation">
                             <div class="phase-icon">📝</div>
-                            <div class="phase-name">Generate Tests</div>
-                            <div class="phase-status">Waiting...</div>
+                            <div class="phase-name">生成测试</div>
+                            <div class="phase-status">等待...</div>
                         </div>
                         <div class="phase-item" data-phase="test_execution">
                             <div class="phase-icon">▶️</div>
-                            <div class="phase-name">Execute Tests</div>
-                            <div class="phase-status">Waiting...</div>
+                            <div class="phase-name">执行任务</div>
+                            <div class="phase-status">等待...</div>
                         </div>
                         <div class="phase-item" data-phase="coverage_analysis">
                             <div class="phase-icon">📊</div>
-                            <div class="phase-name">Analyze Coverage</div>
-                            <div class="phase-status">Waiting...</div>
+                            <div class="phase-name">分析覆盖范围</div>
+                            <div class="phase-status">等待...</div>
                         </div>
                     </div>
                 `;
@@ -1553,7 +1570,7 @@
                     }
 
                     testContainer.innerHTML = `
-                        <h1>Generated Results</h1>
+                        <h1>生成的结果</h1>
                         ${data.error_occurred ? `
                         <div style="background: rgba(255, 152, 0, 0.1); border-left: 4px solid #FF9800; padding: 15px; margin-bottom: 20px; border-radius: 5px;">
                             <h3 style="color: #FF9800; margin: 0 0 10px 0;">⚠️ Completed with Issues</h3>
@@ -1561,34 +1578,34 @@
                         </div>
                         ` : ''}
                         <div class="results-header">
-                            <h2>Coverage Report</h2>
-                            <a href="${data.download_url || '#'}" class="download-button">Download Test Code</a>
-                            <button id="goBackButton" class="go-back-btn">Return</button>
+                            <h2>覆盖率报告</h2>
+                            <a href="${data.download_url || '#'}" class="download-button">下载测试代码</a>
+                            <button id="goBackButton" class="go-back-btn">返回</button>
                         </div>
 
                         <div class="coverage-container">
                             <div class="coverage-summary">
-                                <h3>Coverage Summary</h3>
+                                <h3>覆盖摘要</h3>
                                 <div class="summary-grid">
                                     <div class="summary-item">
-                                        <span class="label">Line Coverage:</span>
+                                        <span class="label">行覆盖率:</span>
                                         <span class="value">${data.coverage_report.summary?.line_rate || 'N/A'}</span>
                                     </div>
                                     <div class="summary-item">
-                                        <span class="label">Branch Coverage:</span>
+                                        <span class="label">分支覆盖率:</span>
                                         <span class="value">${data.coverage_report.summary?.branch_rate || 'N/A'}</span>
                                     </div>
                                     <div class="summary-item">
-                                        <span class="label">Function Coverage:</span>
+                                        <span class="label">函数覆盖率:</span>
                                         <span class="value">${data.coverage_report.summary?.function_rate || 'N/A'}</span>
                                     </div>
                                 </div>
                             </div>
 
                             <div class="coverage-tabs">
-                                <button class="coverage-tab active" data-target="line-coverage">Total Coverage</button>
-                                <button class="coverage-tab" data-target="function-coverage">Function Coverage</button>
-                                <button class="coverage-tab" data-target="pytest-output">Test Results</button>
+                                <button class="coverage-tab active" data-target="line-coverage">总覆盖率</button>
+                                <button class="coverage-tab" data-target="function-coverage">函数覆盖率</button>
+                                <button class="coverage-tab" data-target="pytest-output">测试结果</button>
                             </div>
                             <div class="coverage-content active" id="line-coverage">
                                 <div class="report">
@@ -1609,13 +1626,13 @@
 
                         <div class="test-code-container">
                             <div class="test-code-header">
-                                <h2>Generated Test Code</h2>
+                                <h2>生成的测试代码</h2>
                                 <div class="test-code-actions">
                                     <button id="runTestButton" class="run-test-btn">
-                                        <span class="btn-text">▶ Run Tests</span>
-                                        <span class="btn-loading">⏳ Running...</span>
+                                        <span class="btn-text">▶ 运行测试</span>
+                                        <span class="btn-loading">⏳ 运行中...</span>
                                     </button>
-                                    <button id="copyTestCode">Copy Test Code</button>
+                                    <button id="copyTestCode">复制测试代码</button>
                                 </div>
                             </div>
                             <textarea id="testCodeEditor" style="display:none;">${escapeHtml(data.test_code || 'No test code available')}</textarea>
@@ -1665,7 +1682,7 @@
                 // 绑定返回按钮
                 const goBackBtn = document.getElementById('goBackButton');
                 if (goBackBtn) {
-                    goBackBtn.addEventListener('click', function() {
+                    goBackBtn.addEventListener('click', function () {
                         location.reload();
                     });
                 }
@@ -1684,10 +1701,10 @@
                         autoCloseBrackets: true,
                         scrollbarStyle: 'native',  // 使用原生滚动条
                         extraKeys: {
-                            'Ctrl-Enter': function(cm) {
+                            'Ctrl-Enter': function (cm) {
                                 runEditedTests();
                             },
-                            'Cmd-Enter': function(cm) {
+                            'Cmd-Enter': function (cm) {
                                 runEditedTests();
                             }
                         }
@@ -1698,7 +1715,7 @@
                 // 绑定复制按钮（从编辑器获取内容）
                 const copyBtn = document.getElementById('copyTestCode');
                 if (copyBtn) {
-                    copyBtn.addEventListener('click', function() {
+                    copyBtn.addEventListener('click', function () {
                         let testCode = '';
                         if (testCodeEditor) {
                             testCode = testCodeEditor.getValue();
